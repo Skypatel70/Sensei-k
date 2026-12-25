@@ -16,8 +16,6 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from scipy.interpolate import make_interp_spline
-from scipy.ndimage import gaussian_filter1d, minimum_filter1d
 
 GAME = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(GAME), str(GAME.parent / "app")]
@@ -128,18 +126,57 @@ def axes(left, up):
     return np.stack([right, np.cross(back, right), back], axis=-2)
 
 
+def spline(knots, values):
+    """The smoothest curve of fifth powers through all values, at rest at both ends."""
+    knots, values = np.asarray(knots, float), np.asarray(values, float)
+    n, wide = len(knots) - 1, np.diff(knots)
+
+    def row(i, u, order):          # the `order`th derivative of piece i, at u from 0 to 1
+        out = np.zeros(6 * n)
+        for power in range(order, 6):
+            factor = np.prod(np.arange(power - order + 1, power + 1)) if order else 1
+            out[6 * i + power] = factor * u ** (power - order) / wide[i] ** order
+        return out
+
+    rows, right = [], []
+    for i in range(n):             # each piece starts and ends at its values
+        rows += [row(i, 0.0, 0), row(i, 1.0, 0)]
+        right += [values[i], values[i + 1]]
+    none = np.zeros(values.shape[1:])
+    for i in range(n - 1):         # nothing jumps where two pieces meet
+        rows += [row(i, 1.0, order) - row(i + 1, 0.0, order) for order in range(1, 5)]
+        right += [none] * 4
+    rows += [row(i, u, order) for i, u in ((0, 0.0), (n - 1, 1.0)) for order in (1, 2)]
+    right += [none] * 4
+    rows, right = np.array(rows), np.array(right).reshape(6 * n, -1)
+    size = np.abs(rows).max(axis=1, keepdims=True)
+    parts = np.linalg.solve(rows / size, right / size).reshape(n, 6, -1)
+
+    def curve_at(t):
+        i = np.clip(np.searchsorted(knots, t, side="right") - 1, 0, n - 1)
+        u = (t - knots[i]) / wide[i]
+        return np.einsum("tp,tpv->tv", u[:, None] ** np.arange(6), parts[i]).reshape((len(t),) + values.shape[1:])
+    return curve_at
+
+
+def soft_floor(x, reach, sigma):
+    """Never above the lowest value within `reach` pictures, and smooth."""
+    near = np.lib.stride_tricks.sliding_window_view(np.pad(x, reach, mode="edge"), 2 * reach + 1).min(axis=1)
+    wide = int(4 * sigma + 0.5)
+    bell = np.exp(-0.5 * (np.arange(-wide, wide + 1) / sigma) ** 2)
+    return np.convolve(np.pad(near, wide, mode="edge"), bell / bell.sum(), mode="valid")
+
+
 def curve(times, values, held, at):
     """Through every key. It rests in the held ones and flows through the others."""
     times, values = np.asarray(times, float), np.asarray(values, float)
     out = np.empty((len(at),) + values.shape[1:])
     stops = [i for i, h in enumerate(held) if h]
     out[at <= times[0]] = values[0]
-    rest = np.zeros(values.shape[1:])
     for a, b in zip(stops, stops[1:]):
         t0, t1 = times[a] + (HELD_S if a else 0), times[b]
         knots = np.r_[t0, times[a + 1:b + 1]]
-        still = [(1, rest), (2, rest)]
-        s = make_interp_spline(knots, values[a:b + 1], k=5, bc_type=(still, still))
+        s = spline(knots, values[a:b + 1])
         now = (at > times[a]) & (at <= t1)
         out[now] = s(np.maximum(at[now], t0))
     out[at > times[stops[-1]]] = values[stops[-1]]
@@ -274,8 +311,7 @@ def animate(body, seen):
                 j += 1
             t0 = times[i] + (HELD_S if held[i] and i else 0)
             path = np.array([k["feet"][s] for k in keys[i:j + 1]])
-            rest = [(1, np.zeros(3)), (2, np.zeros(3))]
-            flight = make_interp_spline(np.r_[t0, times[i + 1:j + 1]], path, k=5, bc_type=(rest, rest))
+            flight = spline(np.r_[t0, times[i + 1:j + 1]], path)
             now = (at > t0) & (at < times[j])
             feet[s][now] = flight(at[now])
             if j == i + 1:                    # no key in the air: lift it halfway
@@ -318,7 +354,7 @@ def animate(body, seen):
         gap = (feet[s] - hips - joint[s]) * [1, 0, 1]
         limit = np.minimum(limit, feet[s][:, 1] + np.sqrt(np.maximum(long ** 2 - (gap ** 2).sum(1), 0.01)))
     low = np.minimum(hips[:, 1], limit)
-    hips[:, 1] = gaussian_filter1d(minimum_filter1d(low, 13, mode="nearest"), 4.5, mode="nearest")
+    hips[:, 1] = soft_floor(low, 6, 4.5)
     # Knees belong to the hips: in a wide turn a knee must go round with them.
     level = axes(unit(w[:, 0] * [1, 0, 1]), np.tile(UP, (len(at), 1)))
     for s, i in (("L", 6), ("R", 8)):
