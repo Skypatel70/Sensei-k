@@ -82,7 +82,7 @@ def test_nobody_flickers(story, entry, attack, stance, fall, tmp_path, until=140
                            "res://replay.tscn", "--", f"--file={said}", f"--trace={traced}", "--slow=1" if story == "demo" else "--slow=2", f"--until={until}",
                            f"--entry={entry}", f"--attack={attack}", f"--stance={stance}", f"--fall={fall}"],
                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-    assert "SCRIPT ERROR" not in done.stdout + done.stderr, (done.stdout + done.stderr)[-2000:]
+    assert "ERROR" not in done.stdout + done.stderr, (done.stdout + done.stderr)[-2000:]
     pictures = [json.loads(line) for line in traced.read_text(encoding="utf-8").splitlines()]
     assert len(pictures) > until - 100
     fighters = {k for p in pictures for k in p if k == "player" or k.startswith("enemy")}

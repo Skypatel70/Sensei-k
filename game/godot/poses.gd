@@ -59,6 +59,8 @@ static func mirrored(p: Dictionary) -> Dictionary:
 static func _toward(a: Vector3, b: Vector3, t: float) -> Vector3:
 	if a.dot(b) < -0.98:
 		b = (b + Vector3(0.1, 0.0, -0.2)).normalized()
+	if a.normalized().dot(b.normalized()) > 0.9999:      # too close for slerp to find the way round
+		return a.lerp(b, t).normalized()
 	return a.slerp(b, t).normalized()
 
 
