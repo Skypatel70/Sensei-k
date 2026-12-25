@@ -22,6 +22,7 @@ from scipy.ndimage import gaussian_filter1d, minimum_filter1d
 GAME = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(GAME), str(GAME.parent / "app")]
 from sensei_fight.motion import BONES, build, directions  # noqa: E402
+from sensei_k.biomechanics import turn as turn_body  # noqa: E402
 
 FPS = 60
 # The fighter's own measures in metres (godot/fighter.glb). Here x is the
@@ -48,7 +49,58 @@ KEYS = [
     # Right hammer fist: pull in, swing over the head, strike.
     (5, False, 816, 0.26, -85, {"R": "land"}), (5, False, 834, 0.16, -85, {}), (5, False, 848, 0.18, -85, {}),
     (5, False, 865, 0.18, -85, {"R": "fly"}), (5, True, 905, 0.26, -85, {"R": "land"}),
+    # Left lunge punch.
+    (6, False, 957, 0.28, -85, {"L": "fly"}), (6, False, 984, 0.23, -85, {"L": "land"}),
+    (6, False, 993, 0.12, -85, {}), (6, True, 1074, 0.22, -85, {}),
+    # Turn left to the front: left down block, then three rising blocks forward.
+    (7, False, 1138, 0.28, -20, {"L": "fly"}), (7, False, 1163, 0.22, 0, {"L": "land"}),
+    (7, False, 1200, 0.16, 0, {}), (7, True, 1287, 0.24, 0, {}),
+    (8, False, 1349, 0.32, 0, {"R": "fly"}), (8, False, 1387, 0.27, 0, {"R": "land"}),
+    (8, False, 1436, 0.18, 0, {}), (8, True, 1511, 0.26, 0, {}),
+    (9, False, 1557, 0.28, 0, {"L": "fly"}), (9, False, 1602, 0.24, 0, {"L": "land"}),
+    (9, False, 1636, 0.17, 0, {}), (9, True, 1693, 0.24, 0, {}),
+    (10, False, 1729, 0.28, 0, {"R": "fly"}), (10, False, 1775, 0.24, 0, {"R": "land"}),
+    (10, False, 1811, 0.17, 0, {}), (10, True, 1839, 0.24, 0, {}),
+    # Three quarters round to the left: left down block, right lunge punch.
+    (11, False, 1861, 0.30, 75, {"L": "fly"}), (11, False, 1884, 0.29, 220, {"L": "fly"}),
+    (11, False, 1917, 0.28, 270, {"L": "land"}), (11, False, 1940, 0.16, 270, {}), (11, True, 2008, 0.24, 270, {}),
+    (12, False, 2052, 0.28, 270, {"R": "fly"}), (12, False, 2083, 0.23, 270, {"R": "land"}),
+    (12, False, 2104, 0.12, 270, {}), (12, True, 2176, 0.22, 270, {}),
+    # Turn right all the way round: right down block, left lunge punch.
+    (13, False, 2206, 0.26, 250, {"R": "fly"}), (13, False, 2222, 0.24, 150, {"R": "fly"}),
+    (13, False, 2249, 0.28, 95, {"R": "land"}), (13, False, 2281, 0.17, 90, {}), (13, True, 2346, 0.25, 90, {}),
+    (14, False, 2399, 0.28, 90, {"L": "fly"}), (14, False, 2433, 0.23, 90, {"L": "land"}),
+    (14, False, 2448, 0.12, 90, {}), (14, True, 2537, 0.22, 90, {}),
+    # Turn left to the back: left down block, then three lunge punches.
+    (15, False, 2578, 0.28, 150, {"L": "fly"}), (15, False, 2613, 0.22, 180, {"L": "land"}),
+    (15, False, 2647, 0.16, 180, {}), (15, True, 2717, 0.24, 180, {}),
+    (16, False, 2764, 0.28, 180, {"R": "fly"}), (16, False, 2792, 0.23, 180, {"R": "land"}),
+    (16, False, 2811, 0.12, 180, {}), (16, True, 2876, 0.22, 180, {}),
+    (17, False, 2910, 0.28, 180, {"L": "fly"}), (17, False, 2946, 0.23, 180, {"L": "land"}),
+    (17, False, 2973, 0.12, 180, {}), (17, True, 3018, 0.22, 180, {}),
+    (18, False, 3060, 0.28, 180, {"R": "fly"}), (18, False, 3087, 0.23, 180, {"R": "land"}),
+    (18, False, 3094, 0.12, 180, {}), (18, True, 3136, 0.22, 180, {}),
+    # Three quarters round to the left: four knife-hand blocks in back stance.
+    (19, False, 3173, 0.32, 270, {"L": "fly"}), (19, False, 3193, 0.36, 410, {"L": "fly"}),
+    (19, False, 3223, 0.34, 450, {"L": "land"}), (19, False, 3248, 0.16, 450, {}), (19, True, 3303, 0.24, 450, {}),
+    (20, False, 3372, 0.28, 420, {"R": "fly"}), (20, False, 3397, 0.24, 405, {"R": "land"}),
+    (20, False, 3409, 0.14, 405, {}), (20, True, 3472, 0.24, 405, {}),
+    (21, False, 3526, 0.26, 330, {"R": "fly"}), (21, False, 3557, 0.22, 275, {"R": "land"}),
+    (21, False, 3583, 0.16, 270, {}), (21, True, 3663, 0.24, 270, {}),
+    (22, False, 3703, 0.28, 300, {"L": "fly"}), (22, False, 3726, 0.24, 315, {"L": "land"}),
+    (22, False, 3734, 0.14, 315, {}), (22, True, 3795, 0.24, 315, {}),
+    # Finish: the front foot comes back, the ready stance again.
+    (23, False, 3835, 0.34, 345, {"L": "fly"}), (23, False, 3860, 0.34, 360, {"L": "land"}), (23, True, 3925, 0.40, 360, {}),
 ]
+# The video cuts from camera to camera. Its first picture, and the seconds of the cuts:
+FIRST, CUTS_S = 330, (53.6, 72.53, 96.9, 116.4)
+# An arm behind the body is only guessed. The same arm shows well in another move,
+# or the other arm does in the mirrored one: (step, arm): (step, arm to take).
+OTHER_VIEW = {(3, "L"): (17, "R"), (6, "R"): (17, "R"), (7, "R"): (2, "R"), (9, "L"): (8, "R"), (9, "R"): (8, "L"),
+              (10, "R"): (8, "R"), (10, "L"): (8, "L"), (12, "L"): (17, "R"), (14, "R"): (17, "R"), (16, "L"): (17, "R"),
+              (18, "L"): (17, "R"), (20, "L"): (21, "L"), (22, "R"): (19, "R")}
+FLUNG = {2222: "R", 3193: "R"}  # in a spin an arm can be flung out; the animation goes straight on to the next pose
+GUESSED = 0.4                  # an arm seen less than this in a key between two poses is not used
 HELD_S = 0.12                  # shortest stop in a held key
 LEAD_S = {"hips": 0.035, "chest": 0.015, "arms": -0.015}
 REACH = 0.985                  # a leg this straight looks straight; the last bit snaps the knee
@@ -105,9 +157,66 @@ def leg(hip, ankle, knee):
     return unit(way * along + knee * out), unit(way * (far - along) - knee * out)
 
 
-def key_poses(body):
-    """Hips, feet and part directions for every key, all in one room."""
+def one_room(body, plan):
+    """Turn every picture so that the front of the kata is ahead, whichever camera took it."""
+    body = body.copy()
+    held = [(round(s["keyframe_ms"] * plan["fps"] / 1000) - FIRST, s["camera_degrees"]) for s in plan["steps"]]
+    cuts = [0] + [round(c * plan["fps"]) - FIRST for c in CUTS_S] + [len(body)]
+    for a, b in zip(cuts, cuts[1:]):
+        degrees = next(d for f, d in held if a <= f < b)
+        for pose in body[a:b]:
+            pose[:, :3] = turn_body(pose[:, :3], -degrees)
+    return body
+
+
+def fill_arms(ways, seen):
+    """Put the arms the camera could not see where another picture shows them."""
+    arms = {"L": (2, 3), "R": (4, 5)}
+    chest = [axes(w[1], w[12]) for w in ways]
+    local = {s: np.array([(c @ w[list(i)].T).T for c, w in zip(chest, ways)]) for s, i in arms.items()}
+    held = {step: i for i, (step, stays, *_) in enumerate(KEYS) if stays}
+    good = {s: [(seen[i][s] >= GUESSED or KEYS[i][0] < 6) and FLUNG.get(KEYS[i][2]) != s for i in range(len(KEYS))] for s in arms}
+    source = {s: v.copy() for s, v in local.items()}
+    for (step, s), (other, t) in OTHER_VIEW.items():
+        local[s][held[step]] = source[t][held[other]] * ([1, 1, 1] if s == t else [-1, 1, 1])
+        good[s][held[step]] = True
+    for s, parts in arms.items():
+        sure = np.flatnonzero(good[s])
+        for i, (w, c) in enumerate(zip(ways, chest)):
+            if not good[s][i]:
+                a, b = sure[sure < i].max(), sure[sure > i].min()
+                part = sum(k[3] for k in KEYS[a + 1:i + 1]) / sum(k[3] for k in KEYS[a + 1:b + 1])
+                local[s][i] = unit(local[s][a] * (1 - part) + local[s][b] * part)
+            w[list(parts)] = local[s][i] @ c
+
+
+def shown_poses(points, plan):
+    """What a camera sees of every held pose, for the rules: the teacher as tracked,
+    front ahead, with the arms that were hidden taken from the other views."""
+    poses = []
+    for s in plan["steps"]:
+        f = round(s["keyframe_ms"] * plan["fps"] / 1000) - FIRST
+        pose = np.median(points[f - 2:f + 3], axis=0)
+        pose[:, :3] = turn_body(pose[:, :3], -s["camera_degrees"])
+        poses.append(pose)
+    ends = {"L": (11, 13, 15), "R": (12, 14, 16)}
+    chest = [axes(w[1], w[12]) for w in (unit(directions(p) * FLIP) for p in poses)]
+    before = [p.copy() for p in poses]
+    for (step, s), (other, t) in OTHER_VIEW.items():
+        there, here = before[other - 1], poses[step - 1]
+        for (a, b), (c, d) in zip(zip(ends[t], ends[t][1:]), zip(ends[s], ends[s][1:])):
+            part = chest[other - 1] @ ((there[b, :3] - there[a, :3]) * FLIP) * ([1, 1, 1] if s == t else [-1, 1, 1])
+            here[d, :3] = here[c, :3] + (part @ chest[step - 1]) * FLIP
+            here[d, 3] = there[b, 3]
+    return np.array(poses)
+
+
+def key_poses(body, seen):
+    """Hips, feet and part directions for every key, all in one room.
+    seen: how well the camera saw every point in every picture."""
     ways = [unit(directions(body[f - 2:f + 3]).mean(axis=0)) * FLIP for _, _, f, *_ in KEYS]
+    fill_arms(ways, [{s: seen[f - 2:f + 3][:, joints].mean(axis=0).min() for s, joints in (("L", [13, 15]), ("R", [14, 16]))}
+                     for _, _, f, *_ in KEYS])
     keys, spots = [], {}
     for (step, held, _, _, look, moves), w in zip(KEYS, ways):
         right = unit(-w[0] * [1, 0, 1])
@@ -143,8 +252,8 @@ def key_poses(body):
     return keys
 
 
-def animate(body):
-    keys = key_poses(body)
+def animate(body, seen):
+    keys = key_poses(body, seen)
     times = np.cumsum([k[3] + (HELD_S if i and KEYS[i - 1][1] and i > 1 else 0) for i, k in enumerate(KEYS)])
     held = [k["held"] for k in keys]
     at = np.arange(0, times[-1] + HELD_S + 0.5 / FPS, 1 / FPS)
@@ -177,12 +286,15 @@ def animate(body):
             floor[s][now] = False
             i = j
 
-    # Turns as angles that never wrap, so the body turns the short way through the front.
-    angle = lambda v: np.degrees(np.unwrap(np.radians([bearing(q) for q in v])))
+    # Turns as angles that never wrap. The hips go the way the head looks, and the
+    # chest and feet go with the hips, or half a turn could twist the body in two.
+    near = lambda to, v: to + (np.array([bearing(q) for q in v]) - to + 180) % 360 - 180
+    looks = np.array([float(k["look"]) for k in keys])
+    hip_lines = near(looks + 90, [k["w"][0] for k in keys])
     turn = lambda angles, part: curve(times, angles, held, at + LEAD_S[part])
-    hip_line = turn(angle([k["w"][0] for k in keys]), "hips")
-    chest_turn = turn(angle([k["w"][1] for k in keys]), "chest")
-    look = turn([float(k["look"]) for k in keys], "hips")
+    hip_line = turn(hip_lines, "hips")
+    chest_turn = turn(near(hip_lines, [k["w"][1] for k in keys]), "chest")
+    look = turn(looks, "hips")
     tilt = lambda i, part: get(lambda k: k["w"][i][1:2], part)
     spine = unit(get(lambda k: k["w"][12], "chest"))
     w = np.zeros((len(at), 14, 3))
@@ -207,10 +319,14 @@ def animate(body):
         limit = np.minimum(limit, feet[s][:, 1] + np.sqrt(np.maximum(long ** 2 - (gap ** 2).sum(1), 0.01)))
     low = np.minimum(hips[:, 1], limit)
     hips[:, 1] = gaussian_filter1d(minimum_filter1d(low, 13, mode="nearest"), 4.5, mode="nearest")
+    # Knees belong to the hips: in a wide turn a knee must go round with them.
+    level = axes(unit(w[:, 0] * [1, 0, 1]), np.tile(UP, (len(at), 1)))
     for s, i in (("L", 6), ("R", 8)):
-        knee = get(lambda k: k["w"][i] - k["w"][i + 1] + 0.25 * unit(k["w"][10 + (s == "R")] * [1, 0, 1]))
+        local = lambda k: axes(unit(k["w"][0] * [1, 0, 1]), UP) @ (
+            k["w"][i] - k["w"][i + 1] + 0.25 * unit(k["w"][10 + (s == "R")] * [1, 0, 1]))
+        knee = np.einsum("nij,ni->nj", level, get(local))
         w[:, i], w[:, i + 1] = leg(hips + joint[s], feet[s], knee)
-        toes = turn(angle([k["w"][10 + (s == "R")] for k in keys]), "hips")
+        toes = turn(near(hip_lines - 90, [k["w"][10 + (s == "R")] for k in keys]), "hips")
         w[:, 10 + (s == "R")] = toward(toes)
 
     spans, last = {}, 0
@@ -224,13 +340,16 @@ def animate(body):
 
 def main(kata="heian_shodan"):
     body = np.load(GAME / "motions" / f"{kata}.npz")["body"].astype(float)
-    w, hips, feet, floor, spans = animate(body)
+    folder = GAME.parent / "app" / "katas" / kata
+    plan = json.loads((folder / f"{kata}.blueprint.json").read_text(encoding="utf-8"))
+    world = np.load(folder / f"{kata}.landmarks.npz")["world"].astype(float)
+    w, hips, feet, floor, spans = animate(one_room(body, plan), np.nan_to_num(world[:, :, 3]))
     (GAME / "motions" / f"{kata}_moves.json").write_text(json.dumps({
         "fps": FPS, "ways": w.round(4).reshape(len(w), -1).tolist(), "hips": hips.round(4).tolist(),
         "feet": np.concatenate([feet["L"], feet["R"]], axis=1).round(4).tolist()}, separators=(",", ":")))
     np.savez_compressed(GAME / "motions" / f"{kata}_moves.npz", body=build(w * FLIP).astype(np.float32),
                         feet=np.array([floor["L"], floor["R"]]).T, fps=FPS,
-                        steps=list(spans), spans=list(spans.values()))
+                        steps=list(spans), spans=list(spans.values()), shown=shown_poses(world, plan).astype(np.float32))
     print(f"{len(w) / FPS:.1f} s, {spans}")
     return w, hips, feet, floor
 

@@ -18,6 +18,7 @@ SAME, OTHER = np.radians(35), np.radians(65)     # a limb this close is the move
 AHEAD_S = 3.0          # how far along the moves to look for the player
 FOLLOW = 60.0          # how quickly the animation catches up with the player, per second
 BLEND_S = 0.12
+GUESS = 0.4            # a joint seen less than this is only guessed
 DOUBT_S = 0.25         # a limb must be elsewhere this long; the camera loses fast arms for a moment
 
 
@@ -58,7 +59,7 @@ def angles(a, b):
     return np.arccos(np.clip((a * b).sum(axis=-1), -1, 1))
 
 
-HEAD_M = 0.45         # a fist this far above the hips strikes the head
+HEAD_M = 0.48         # a fist this far above the hips strikes the head
 SWEEP_M = 0.13        # a block meets the attack a little earlier, and carries it the rest of the way
 ARRIVED_M = 0.10      # this close to its end, a fist has met its target
 
@@ -72,6 +73,7 @@ class Motion:
         self.spans = {int(step): (int(a), int(b)) for step, (a, b) in zip(data["steps"], data["spans"])}
         self.body = data["body"].astype(float)
         self.feet = data["feet"]
+        self.shown = data["shown"].astype(float)      # how a camera sees the end of every step
         self.ways = directions(self.body)
 
     def arrival(self, step, limb, early=ARRIVED_M):
@@ -118,7 +120,11 @@ class Guide:
         b = int(max(a, min(last, max(self.place, first) + AHEAD_S * fps)))
         some = np.arange(a, b + 1)
         off = angles(self.motion.ways[a:b + 1], mine)
-        cost = (np.minimum(off, 1.6) ** 2 * MATTERS).sum(axis=1) / MATTERS.sum()
+        hidden = np.zeros(len(mine), bool)
+        for i in range(2, 10):
+            hidden[i] = body[BONES[i], 3].min() < GUESS
+        weight = MATTERS * np.where(hidden, 0.2, 1)
+        cost = (np.minimum(off, 1.6) ** 2 * weight).sum(axis=1) / weight.sum()
         cost = cost + 0.01 * ((some - self.place) / fps) ** 2
         best = int(np.argmin(cost))
         here = int(np.clip(round(self.place) - a, 0, len(some) - 1))
@@ -141,6 +147,8 @@ class Guide:
         clip = self.motion.ways[i] * (1 - part) + self.motion.ways[j] * part
         clip /= np.linalg.norm(clip, axis=1, keepdims=True)
         want = 1 - np.clip((angles(clip, mine) - SAME) / (OTHER - SAME), 0, 1)
+        # Where the camera cannot see an arm or leg, its place is only a guess: show the move.
+        want[hidden] = 1
         # An arm or leg blends as a whole, or a forearm could leave its elbow.
         for upper in (2, 4, 6, 8):
             want[upper:upper + 2] = want[upper:upper + 2].min()

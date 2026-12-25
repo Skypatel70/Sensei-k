@@ -66,7 +66,7 @@ class Recorded(threading.Thread):
 class Demo(Recorded):
     """The animated moves play the game, again and again."""
 
-    READY_S, HOLD_S, FALL_S, END_S = 1.5, 0.9, 0.8, 6.5
+    READY_S, HOLD_S, FALL_S, END_S = 1.5, 0.9, 0.6, 3.2
 
     def __init__(self, game):
         threading.Thread.__init__(self, daemon=True)
@@ -82,6 +82,8 @@ class Demo(Recorded):
             first, last = motion.spans[move.step.number]
             plan.append(((last - first) / motion.fps, first, last))
             plan.append((self.END_S if move is moves[-1] else self.FALL_S + linger + walk if move.last else self.HOLD_S, last, last))
+        first, last = motion.spans[max(motion.spans)]      # the ready stance again ends the kata
+        plan[-1:] = [(1.8, *plan[-1][1:]), ((last - first) / motion.fps, first, last), (self.END_S - 1.8, last, last)]
         for seconds, first, last in plan:
             for i in range(round(seconds * 60)):
                 yield first + (last - first) * i / round(seconds * 60)
@@ -104,14 +106,14 @@ class Game:
         folder = Path(folder)
         self.kata = kata_module.load(folder)
         fights = json.loads((GAME / "fights.json").read_text(encoding="utf-8"))
-        self.moves = plan_moves(self.kata, [e["steps"] for e in fights[folder.name]])
+        self.motion = Motion(GAME / "motions" / f"{folder.name}_moves.npz")
+        self.moves = plan_moves(self.kata, [e["steps"] for e in fights[folder.name]], self.motion.shown)
         self.fight = Fight(self.kata.steps[0], self.moves, difficulty)
         self.link, self.voice, self.lock = link, voice, threading.Lock()
         self.recorder = recorder
         self.preview_at = 0.0
         self.began = time.perf_counter()
         self.smooth, self.feet, self.refine = Smooth(), Feet(), Refine()
-        self.motion = Motion(GAME / "motions" / f"{folder.name}_moves.npz")
         self.guide = Guide(self.motion)
 
     def hello(self):
@@ -119,7 +121,7 @@ class Game:
         self.link.send({"t": "hello", "title": self.kata.title, "difficulty": self.fight.difficulty.name,
                         "difficulties": list(DIFFICULTIES),
                         "moves": [{"name": m.step.name, "japanese": m.step.japanese, "degrees": m.step.degrees,
-                                   "enemy": m.enemy, "kind": m.kind, "limb": m.limb,
+                                   "enemy": m.enemy, "kind": m.kind, "limb": m.limb, "meets": m.meets,
                                    "hit": self.motion.arrival(m.step.number, m.limb, SWEEP_M if m.kind == "block" else ARRIVED_M),
                                    "high": self.motion.ends_high(m.step.number, m.limb)} for m in self.moves]})
 
@@ -132,7 +134,9 @@ class Game:
         """The step the player is on, or None when no move is expected."""
         if state["phase"] == "ready":
             return self.kata.steps[0].number
-        if state["phase"] not in ("fight", "won"):
+        if state["phase"] == "won":
+            return self.kata.steps[-1].number       # back to the ready stance, which ends the kata
+        if state["phase"] != "fight":
             return None
         return self.moves[min(state["move"], len(self.moves) - 1)].step.number
 

@@ -72,19 +72,19 @@ def test_the_check_sees_a_jump():
     ("win Master", "spider,shadow", "round,side", "karate", "slip,spin"),
     ("win Master", "shadow,tiger", "kick,punch", "box", "flip,kneel"),
     ("slow Master", "tiger,wheel", "side,round", "knife", "fall")])
-def test_nobody_flickers(story, entry, attack, stance, fall, tmp_path):
+def test_nobody_flickers(story, entry, attack, stance, fall, tmp_path, until=1400):
     said, traced = tmp_path / "said.jsonl", tmp_path / "trace.jsonl"
     subprocess.run([sys.executable, str(GAME / "tests" / "record.py"), str(said), *story.split()], check=True, capture_output=True)
     # An empty project folder cache is filled first, or the models are missing.
     if not (PROJECT / ".godot" / "imported").exists():
         subprocess.run([ENGINE, "--headless", "--path", str(PROJECT), "--import"], capture_output=True, timeout=300)
     done = subprocess.run([ENGINE, "--headless", "--audio-driver", "Dummy", "--path", str(PROJECT), "--fixed-fps", "60",
-                           "res://replay.tscn", "--", f"--file={said}", f"--trace={traced}", "--slow=1" if story == "demo" else "--slow=2", "--until=1400",
+                           "res://replay.tscn", "--", f"--file={said}", f"--trace={traced}", "--slow=1" if story == "demo" else "--slow=2", f"--until={until}",
                            f"--entry={entry}", f"--attack={attack}", f"--stance={stance}", f"--fall={fall}"],
                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
     assert "SCRIPT ERROR" not in done.stdout + done.stderr, (done.stdout + done.stderr)[-2000:]
     pictures = [json.loads(line) for line in traced.read_text(encoding="utf-8").splitlines()]
-    assert len(pictures) > 1300
+    assert len(pictures) > until - 100
     fighters = {k for p in pictures for k in p if k == "player" or k.startswith("enemy")}
     assert "player" in fighters and len(fighters) > 1
 
@@ -99,6 +99,12 @@ def test_nobody_flickers(story, entry, attack, stance, fall, tmp_path):
                 found += [f"{who}, picture {numbers[row[i]]}: {names[j]} {what} {size:.0f}"
                           for i, j, what, size in jumps(bones[row][..., :3], bones[row][..., 3:])]
     assert not found, "\n".join(found[:20])
+
+
+@pytest.mark.skipif(not ENGINE, reason="the 3D engine is not here yet; play.bat gets it")
+@pytest.mark.parametrize("attack, stance", [("kick,punch", "karate,box"), ("round,side", "knife,karate")])
+def test_the_whole_kata_without_a_flicker(attack, stance, tmp_path):
+    test_nobody_flickers("demo", "shadow,wheel,leaper,tiger,spider", attack, stance, "fall,kneel,slip,spin,flip", tmp_path, 4900)
 
 
 @pytest.mark.skipif(not ENGINE, reason="the 3D engine is not here yet; play.bat gets it")

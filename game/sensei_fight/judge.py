@@ -6,15 +6,19 @@ to the camera one shoulder or a foot is easily hidden. So here five things are
 asked one by one, each with room that depends on the level, and progress is
 measured from your own last pose, not from the teacher's.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from sensei_k.biomechanics import (HEAD_ON_EXTRA, LEGS, MIN_VISIBILITY, TOLERANCE, _feet, compare, features,
-                                   head_on, moved_from, turn, turn_between, wrap)
+from sensei_k.biomechanics import (HEAD_ON_EXTRA, LEGS, MIN_VISIBILITY, TOLERANCE, _feet, compare, difference, features,
+                                   head_on, heading, moved_from, turn, turn_between, wrap)
 from sensei_k.coaching import corrections, turn_cue
 
 MIN_COVERAGE = 0.45       # share of the teacher's joints that must show on you
+AWAY, SIDEWAYS = 130, 100    # degrees from the camera: past AWAY it sees your back, past SIDEWAYS perhaps one arm
+RIVAL = 0.6               # an arm this much nearer to another move of the kata does that one
+THERE = 0.65              # an arm whose every part is this near has arrived
+BEHIND_STANCE = 0.12      # from behind, a camera sees little of how long a stance is
 SHOULDERS, HIPS = (11, 12), (23, 24)
 ARMS = {side: {n: TOLERANCE[n] for n in TOLERANCE if n.startswith(side) and n.split("_", 1)[1] in ("elbow", "upper_arm", "forearm")}
         for side in ("left", "right")}
@@ -86,8 +90,43 @@ def stance(you, target, view):
     return float(_feet(you.bones) @ way / max(way @ way, 1e-9))
 
 
+def arm_off(you, target, side):
+    """How far the elbow, upper arm and forearm are from the target's, in tolerances. None when hidden."""
+    off = [difference(you, target, n) for n in ARMS[side]]
+    return None if None in off else np.array(off) / list(ARMS[side].values())
+
+
+def far_from(you, target, side):
+    off = arm_off(you, target, side)
+    return off is not None and off.max() > THERE
+
+
+def rivals(steps, targets, index, side):
+    """The moves of the kata in which this arm does something clearly different."""
+    name = lambda i: steps[i].name.lower().partition(" with ")[0]
+    out = []
+    for i, target in enumerate(targets):
+        off = arm_off(target, targets[index], side)
+        if name(i) != name(index) and off is not None and off.max() > 0.85:
+            out.append(target)
+    return tuple(out)
+
+
+def trunk_turn(target, you):
+    """Degrees between the way two trunks face."""
+    across = [(f.bones[8] + f.bones[9])[[0, 2]] for f in (target, you)]
+    a, b = (np.degrees(np.arctan2(z, x)) for x, z in across)
+    return float(wrap(b - a))
+
+
+def away(target, view):
+    """How far from the camera a body faces that does this move: 0 to 180 degrees."""
+    way = heading(replace(target, bones=turn(target.bones, view), bones_seen=np.ones(len(target.bones), bool)))
+    return abs(wrap(way))
+
+
 def judge(you, move, ease, view, own, ready):
-    """view: the way you faced in the ready stance. own, ready: your features when
+    """you: from see(). view: the way you faced in the ready stance. own, ready: your features when
     your last move counted, and in your ready stance (None if not known)."""
     v = Verdict()
     if you is None:
@@ -95,28 +134,49 @@ def judge(you, move, ease, view, own, ready):
     target = move.step.target
     view = view or 0.0
     room = 1 + HEAD_ON_EXTRA * head_on(turn(target.bones, view))
-    tolerance = {n: t * (ease.legs * room if n in LEGS else ease.arms) for n, t in TOLERANCE.items()}
+    # With your back to the camera your body hides your arms, and often a knee. Then
+    # count what is left: the way you face, and which foot is in front of the other.
+    arm = ARMS[move.limb]
+    arm_seen = you.limbs[f"{move.limb}_forearm"] is not None
+    behind = away(target, view) > (AWAY if arm_seen else SIDEWAYS)
+    tolerance = {n: t * (ease.legs * room if n in LEGS else ease.arms * (2 if behind else 1)) for n, t in TOLERANCE.items()}
     v.match = compare(you, target, tolerance)
     v.score = v.match.score
     v.seen = v.match.coverage >= MIN_COVERAGE
     turned = turn_between(target, you)
-    v.off = None if turned is None else wrap(turned - view)
-    v.stance = stance(you, target, view)
-    arm = ARMS[move.limb]
-    arm_seen = f"{move.limb}_forearm" in v.match.errors
+    if turned is not None:
+        # The whole pose tells the way best, but halfway through a step the other foot
+        # is still in front and pulls it round. Then the trunk knows better.
+        v.off = min(wrap(turned - view), wrap(trunk_turn(target, you) - view), key=abs)
+    v.stance = stance(replace(you, bones_seen=np.ones(len(you.bones), bool)) if behind else you, target, view)
     both = {**ARMS["left"], **ARMS["right"]}
     v.moved = moved_from(you, own or move.before, target)
     if arm_seen:
-        v.arm = min(moved_from(you, own or move.before, target, both),
-                    moved_from(you, ready, target, both) if ready else 1.0)
+        def came(before, alone):
+            whole = moved_from(you, before, target, both)
+            return max(whole, moved_from(you, before, target, arm)) if alone else whole
+        # The other arm counts too, but it is often hidden: this one alone will do if it had far to go.
+        before = own or move.before
+        v.arm = min(came(before, far_from(before, target, move.limb)), came(ready, True) if ready else 1.0)
         # A fist that is where it belongs has arrived, however little it had to move.
         if v.arm > 0 and max(v.match.errors.get(n, 0) / tolerance[n] for n in arm) > 1.15:
             v.arm = min(v.arm, 0.9 * ease.arm)
+        # On the easy level there is much room, but doing another move is not doing this one.
+        mine = arm_off(you, target, move.limb)
+        if mine is not None:
+            if any(arm_off(you, other, move.limb).mean() < RIVAL * mine.mean() for other in move.rivals):
+                v.arm = min(v.arm, 0.9 * ease.arm)
+            elif mine.max() < THERE and ready and far_from(ready, target, move.limb):
+                v.arm = max(v.arm, ease.arm)
 
+    need = ease.stance
     facing = v.off is not None and abs(v.off) <= ease.facing
+    if behind and facing:
+        v.seen, arm_seen, need = True, True, BEHIND_STANCE
+        v.arm, v.moved = max(v.arm, ease.arm), max(v.moved, ease.moved)
     arm_done = v.arm >= ease.arm
-    stance_done = v.stance is None and ease.legs > 1 or v.stance is not None and v.stance >= ease.stance
-    enough = v.score >= ease.match and v.moved >= ease.moved
+    stance_done = v.stance is None and ease.legs > 1 or v.stance is not None and v.stance >= need
+    enough = v.score >= ease.match and max(v.moved, v.arm - 0.2) >= ease.moved
     foot = front_foot(target)
     v.checks = [("I see you", v.seen and v.off is not None), ("Direction", facing),
                 (f"{move.limb.capitalize()} arm", arm_done), (f"{foot.capitalize()} foot in front", stance_done),
@@ -134,7 +194,8 @@ def judge(you, move, ease, view, own, ready):
         elif not arm_seen:
             v.fix = f"I can't see your {move.limb} arm"
         elif not arm_done:
-            v.fix = arm_fix or (f"Punch with your {move.limb} hand" if move.kind == "strike" else f"Block with your {move.limb} arm")
+            v.fix = arm_fix or (f"Punch with your {move.limb} hand" if "punch" in move.step.name.lower() else
+                                f"Strike with your {move.limb} arm" if "block" not in move.step.name.lower() else f"Block with your {move.limb} arm")
         elif not stance_done:
             v.fix = f"Step your {foot} foot further forward"
         else:

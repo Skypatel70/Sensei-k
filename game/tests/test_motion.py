@@ -31,9 +31,21 @@ def play(motion, frames, step, change=lambda ways, n: ways, noise=0.0, fps=30):
 
 def test_every_move_ends_in_good_form(motion):
     kata = kata_module.load(GAME.parent / "app" / "katas" / "heian_shodan")
-    for step in kata.steps[:5]:
-        body = motion.body[motion.spans[step.number][1]]
-        assert compare(features(body), step.target, tolerances(step.target, 0)).score > 90, step.name
+    for step in kata.steps:
+        body, target = motion.body[motion.spans[step.number][1]], features(motion.shown[step.number - 1])
+        assert compare(features(body), target, tolerances(target, 0)).score > 90, step.name
+
+
+def test_the_teacher_shows_every_arm(motion):
+    """Ten arms were hidden from the teacher's camera; other views fill them in."""
+    for i, pose in enumerate(motion.shown):
+        assert all(v is not None for v in features(pose).limbs.values()), i + 1
+
+
+def test_the_body_never_twists_in_two(motion):
+    hips, chest = motion.ways[:, 0] * [1, 0, 1], motion.ways[:, 1] * [1, 0, 1]
+    twist = angles(hips / np.linalg.norm(hips, axis=1, keepdims=True), chest / np.linalg.norm(chest, axis=1, keepdims=True))
+    assert np.degrees(twist).max() < 90
 
 
 def test_nothing_jumps_between_two_pictures(motion):
@@ -98,7 +110,7 @@ def test_the_demo_wins_without_a_miss(difficulty):
     game = Game(GAME.parent / "app" / "katas" / "heian_shodan", link, difficulty)
     for i, at in enumerate(Demo(game).places()):
         game.on_frame(None, None, game.motion.body[round(at)].copy(), 50 + i / 60, at)
-    assert link.events == ["reset", "enemy", "land", "land", "enemy", "land", "land", "won"]
+    assert link.events == (["reset"] + [e for n in (2, 3, 4, 2, 2, 4, 2, 2) for e in ["enemy"] + ["land"] * n] + ["won"])
 
 
 def test_a_stuck_voice_never_holds_up_the_game():
@@ -115,7 +127,8 @@ def test_a_stuck_voice_never_holds_up_the_game():
 
 
 def test_every_blow_lands_while_the_fist_is_still_moving(motion):
-    for step, limb in ((2, "left"), (3, "right"), (4, "right"), (5, "right")):
+    for step, limb in enumerate("left right right right left left right left right left right right left left right left right "
+                                "left right right left".split(), 2):
         first, last = motion.spans[step]
         hit = motion.arrival(step, limb)
         assert first + 20 < hit < last, step

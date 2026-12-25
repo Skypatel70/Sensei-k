@@ -44,7 +44,10 @@ var length := 2.0             # of the approach
 var distance := 6.2
 var attack_kind := "kick"
 var hand := "R"               # the side that attacks
-var kinds: Array = ["kick"]   # what it attacks with, in this order
+var next := {"kinds": ["kick"], "blocker": "L", "level": "low"}     # the attack after this one, and the arm that will block it
+var again := false            # after a good block it attacks once more
+var level := "low"            # how high the attack comes: low, middle or high
+var goal_degrees := 0.0       # it circles to here
 var stance := "karate"
 var fall_kind := "fall"
 var entry := ""
@@ -77,6 +80,7 @@ var hurt := Poses.hit()
 var folded := Poses.hit_low()
 # Meeting the player's own move:
 var reached := 0.0            # the same as shown: when the player already stands in the move, the enemy still takes its time
+var gave_up := -1.0           # how far the player's move was when the enemy stopped waiting for it
 var meet_part := 0.0          # 1 when the player's fist arrives
 var fist := Vector3.ZERO      # where that fist is
 var low := false              # it lands on the body, not the head
@@ -88,6 +92,7 @@ var arm := ""                 # which arm of the player this is, "L" or "R"
 var touch := Vector3.ZERO     # where the limbs meet
 var body := Vector3.ZERO      # the middle of the player's body, for a blow that gets through
 var was_ahead := 0.0
+var snap_s := 0.07            # the body gives way at once for this long
 var lead := 0.0
 var kept_off := 0.0           # how far the body is held back so that nothing touches too soon
 var side := 0.0               # a step aside, so the blow meets the middle of the body
@@ -101,6 +106,7 @@ var feet_at := {}             # foot -> where it was drawn
 var aimed := {}               # the pose before the feet hold on to the floor
 var was_at := Vector3.ZERO
 var speed := Vector3.ZERO
+var going := Vector3.ZERO     # the same, of the last picture alone
 var drift := 0.0              # circling, in degrees
 var feint_at := 2.2
 var stand_at := GUARD_AT     # where the last quick step went
@@ -132,9 +138,11 @@ func _mine(p: Dictionary) -> Dictionary:
 
 
 ## Chooses the next attack. A kick comes from the side the block sweeps to.
-func next_attack(blocker: String) -> void:
-	attack_kind = kinds[0]
-	kinds = kinds.slice(1) + [kinds[0]]
+func next_attack() -> void:
+	var blocker: String = next.blocker
+	level = next.level
+	attack_kind = next.kinds[0]
+	next.kinds = next.kinds.slice(1) + [next.kinds[0]]
 	hand = blocker if attack_kind == "punch" else "R" if blocker == "L" else "L"
 	guarded_by = blocker
 	on_guard = _mine(_guard(0.0))
@@ -199,12 +207,17 @@ func _plant() -> void:
 func enter(new_mode: String) -> void:
 	if mode == "entrance" and new_mode != "entrance" and new_mode != "down" and clock > entry_wait:
 		_plant()
-	if new_mode == "guard" and mode in ["landed", "deflected", "half_blocked", "blocked"] and guarded_by:
-		next_attack(guarded_by)
+	if (new_mode == "guard" or new_mode == "open" and again) and mode in ["landed", "deflected", "half_blocked", "blocked"] and guarded_by:
+		next_attack()
+	snap_s = maxf(0.0, 0.07 - clock) if mode == "reel" and new_mode == "down" else 0.07
 	mode = new_mode
+	if mode not in ["guard", "attack"]:
+		gave_up = -1.0
 	clock = 0.0
 	if mode == "down" and aimed:      # the feet let go of the floor: from where they are
 		aimed = pose.duplicate()
+		for limb: String in ["thigh_L", "shin_L", "foot_L", "thigh_R", "shin_R", "foot_R"]:
+			speeds.erase(limb)
 	from_pose = (aimed if aimed else pose).duplicate()
 	from_distance = distance
 	touched = false
@@ -213,6 +226,10 @@ func enter(new_mode: String) -> void:
 ## The player's move is under way and lands when `part` reaches 1. The enemy
 ## times the attack to that, so blow and block always come together.
 func meet(kind: String, part: float) -> void:
+	if gave_up >= 0.0:
+		if absf(part - gave_up) < 0.08:
+			return
+		gave_up = -1.0
 	if mode in ["guard", "open", "attack", "entrance"]:
 		meet_part = attack_part if mode == "attack" else 0.0
 		if mode != "attack":
@@ -226,7 +243,7 @@ func meet(kind: String, part: float) -> void:
 ## The body gives way at once, even while time stands still, so the frozen
 ## moment shows the blow going in.
 func snaps() -> bool:
-	return mode in ["reel", "deflected"] and clock < 0.07
+	return mode in ["reel", "down"] and clock < snap_s or mode == "deflected" and clock < 0.05
 
 
 ## Where the player's arm is now.
@@ -254,6 +271,8 @@ func act(delta: float, center: Vector3) -> void:
 	clock += delta
 	time += delta
 	reached = move_toward(reached, meet_part, 4.0 * delta)
+	if mode not in ["down", "entrance"]:
+		degrees = move_toward(degrees, goal_degrees, 55.0 * delta)
 	var p := pose
 	var hold := 0.0           # how firmly the attacking limb is on the block
 	match mode:
@@ -306,7 +325,7 @@ func act(delta: float, center: Vector3) -> void:
 			if feint_at < 0.0:
 				feint_at = randf_range(1.8, 3.4)
 			elif feint_at < 0.20:      # a twitch of the shoulders
-				still = Poses.blend(still, _mine(Poses.punch_ready() if attack_kind == "punch" else Poses.kick_load()), 0.35)
+				still = Poses.blend(still, _mine(Poses.punch_ready() if attack_kind == "punch" else Poses.kick_load()), 0.4 * sin(PI * clampf(feint_at / 0.20, 0.0, 1.0)))
 			p = Poses.strike(from_pose, [[0.0, 0.22, still]], clock)
 		"attack":
 			shown_part = lerpf(shown_part, attack_part, 1.0 - exp(-14.0 * delta))
@@ -320,7 +339,8 @@ func act(delta: float, center: Vector3) -> void:
 			if reached >= 1.0:
 				enter("deflected")
 				contact.emit("block")
-			elif clock > 2.0:
+			elif clock > 2.0:      # the player has stopped halfway: wait until the move goes on
+				gave_up = meet_part
 				enter("guard")
 		"meet_strike":    # sees it coming too late: braces, and is hit
 			var legs := _mine(Poses.braced())
@@ -332,7 +352,8 @@ func act(delta: float, center: Vector3) -> void:
 			if reached >= 1.0:
 				enter("reel")
 				contact.emit("hit")
-			elif clock > 2.0:
+			elif clock > 2.0:      # the player has stopped halfway: wait until the move goes on
+				gave_up = meet_part
 				enter("guard")
 		"deflected":      # the block knocks the attack off its line, and the body goes after it
 			var after := clock - RIDE
@@ -364,7 +385,7 @@ func act(delta: float, center: Vector3) -> void:
 				p = Poses.strike(from_pose, [[0.20, 0.22, on_guard]], clock)
 				hold = 1.0 - smoothstep(0.08, 0.20, clock)
 				# The blow drives through before the enemy pulls back.
-				distance = lerpf(from_distance - 0.02 * smoothstep(0.0, 0.08, clock), GUARD_AT + 0.5, 1.0 - pow(1.0 - clampf((clock - 0.20) / 0.45, 0, 1), 3.0))
+				distance = lerpf(from_distance - 0.02 * smoothstep(0.0, 0.08, clock), GUARD_AT + 0.1, 1.0 - pow(1.0 - clampf((clock - 0.20) / 0.45, 0, 1), 3.0))
 				if clock > 1.1:
 					enter("guard")
 		"blocked":        # the rules saw the block first: strike into it now
@@ -396,7 +417,7 @@ func act(delta: float, center: Vector3) -> void:
 					enter("guard")
 		"open":      # knocked back, and holds there: the player's turn
 			p = from_pose
-			if clock > 1.6:
+			if clock > (0.5 if again else 1.6):
 				near = 1.85
 				enter("guard")
 		"hurt":      # hit, but not hard enough
@@ -475,6 +496,8 @@ func act(delta: float, center: Vector3) -> void:
 		lead = lerpf(lead, clampf(ahead - was_ahead, 0.0, 0.08), 1.0 - exp(-60.0 * delta))
 		var more := maxf(0.0, safe + ahead + lead - distance)
 		var before := mode in ["attack", "meet_block", "blocked"] or not touched and mode == "half_blocked"
+		if before:      # at once, but never in one leap
+			more = minf(more, kept_off + maxf(7.0 * delta, 0.3 * (more - kept_off)))
 		kept_off = more if before and (more < kept_off or mode != "half_blocked") else lerpf(kept_off, more, 1.0 - exp(-45.0 * delta))
 		was_ahead = ahead
 	else:
@@ -485,10 +508,20 @@ func act(delta: float, center: Vector3) -> void:
 		position = goal
 		was_mode = mode
 	elif delta > 0.0:
+		var came_from := position
 		var fast := mode in FAST
 		var leap := fast and mode != was_mode
 		was_mode = mode
-		position = _settle("place", position, goal, leap, 45.0 if mode in ["deflected", "reel", "down", "landed"] else 20.0, delta) if fast else position.lerp(goal, 1.0 - exp(-18.0 * delta))
+		if leap:      # what the body was doing dies away; it does not stop dead
+			slips["place"] = position - goal
+			speeds["place"] = Vector4(speed.x, speed.y, speed.z, 0) * (0.0 if mode in ["reel", "deflected", "down"] else 1.0)
+		position = _settle("place", position, goal, false, 45.0 if mode in ["deflected", "reel", "down", "landed"] else 20.0, delta) if fast else position + ((goal - position) * (1.0 - exp(-18.0 * delta))).limit_length(3.6 * delta)
+		# A body has weight: before the blocks meet, it cannot turn back in a single picture.
+		var now := (position - came_from) / delta
+		if mode in ["attack", "meet_block"] and not leap:
+			now = going + (now - going).limit_length(230.0 * delta)
+			position = came_from + now * delta
+		going = now
 	var quick := mode in ["reel", "deflected", "meet_strike", "meet_block", "attack", "landed", "blocked", "half_blocked", "down", "open"]
 	var shown := _eased(p, delta, 150.0 if quick else 70.0)
 	aimed = shown.duplicate()
@@ -537,9 +570,11 @@ func _press(p: Dictionary, part: float) -> void:
 	var line := (block - from).normalized()
 	var across := line.cross((fist - elbow).normalized())
 	across = across.normalized() if across.length() > 0.2 else Vector3.UP
-	# A down block comes from above and inside; the attack lies on the far side.
+	# A down block comes from above and inside, a rising one from below, a knife hand
+	# from inside; the attack lies on the far side.
 	var outward := way().cross(Vector3.UP) * (1.0 if arm == "R" else -1.0)
-	if across.dot(outward * -0.8 + Vector3.UP * 0.6) < 0.0:
+	var comes: Vector3 = {"low": outward * -0.8 + Vector3.UP * 0.6, "middle": -outward, "high": Vector3.UP}[level]
+	if across.dot(comes) < 0.0:
 		across = -across
 	touch = block - across * (THICK[attack_kind] as float) * 0.5
 	_aim_limb(p, block - across * (THICK[attack_kind] as float), PAST[attack_kind], part)
@@ -609,7 +644,7 @@ func _grip(p: Dictionary, delta: float) -> void:
 			if grips[s].y > ankle + 0.02 or off > allowed and (not steps.has(other) or off > allowed + 0.25):
 				steps[s] = [grips[s], 0.0, aim]
 		if steps.has(s):
-			aim = (steps[s][2] as Vector3).lerp(aim, 1.0 - exp(-14.0 * delta))      # the pose may change; the foot in the air cannot jump
+			aim = (steps[s][2] as Vector3).lerp(aim, 1.0 - exp(-6.0 * delta))      # the pose may change; the foot in the air cannot jump
 			steps[s][2] = aim
 			steps[s][1] = minf(1.0, steps[s][1] + delta / maxf(lerpf(0.26, 0.17, clampf(quick / 2.5, 0, 1)), (aim - steps[s][0]).length() / 5.0))
 			var t: float = steps[s][1]
@@ -678,11 +713,12 @@ func _eased(p: Dictionary, delta: float, pace: float) -> Dictionary:
 func _attack_pose(t: float) -> Dictionary:
 	var p := Recorded.pose(attack_kind, (t - 1.0) * WIND_S)
 	p.height = -1.0
-	if attack_kind == "punch":      # at the belt: the back bends and the arm slopes down
+	if attack_kind == "punch":      # at the belt: the back bends and the arm slopes down; at the face it rises
 		var much := smoothstep(0.75, 1.0, t)
-		p.chest = (p.chest as Quaternion) * Quaternion(Vector3.RIGHT, -0.24 * much)
-		p.upperarm_R = Poses._toward(p.upperarm_R, Vector3(0, -0.45, -0.9).normalized(), 0.8 * much * much)
-		p.forearm_R = Poses._toward(p.forearm_R, Vector3(0, -0.35, -0.94).normalized(), 0.8 * much * much)
+		var slope: Vector2 = {"low": Vector2(-0.45, -0.35), "middle": Vector2(-0.12, -0.05), "high": Vector2(0.20, 0.28)}[level]
+		p.chest = (p.chest as Quaternion) * Quaternion(Vector3.RIGHT, (-0.24 if level == "low" else -0.06) * much)
+		p.upperarm_R = Poses._toward(p.upperarm_R, Vector3(0, slope.x, -0.93).normalized(), 0.8 * much * much)
+		p.forearm_R = Poses._toward(p.forearm_R, Vector3(0, slope.y, -0.95).normalized(), 0.8 * much * much)
 	return Poses.blend(from_pose, _mine(p), minf(smoothstep(0.0, 0.22, t), smoothstep(0.0, 0.16, clock)))
 
 
@@ -698,13 +734,14 @@ func _swept(t: float) -> Dictionary:
 		p.hips = Quaternion(Vector3.UP, -0.30 * much) * (p.hips as Quaternion)
 		p.chest = Quaternion(Vector3.UP, -0.22 * much) * (p.chest as Quaternion) * Quaternion(Vector3.RIGHT, -0.22 * much)
 		return _mine(p)
-	# The fist is swept across, and the arm comes back to the guard.
+	# The fist is swept across, or up over the head, and the arm comes back to the guard.
+	var tip: float = {"low": -0.55, "middle": -0.10, "high": 0.60}[level]
 	var back := smoothstep(0.26, 0.40, t)
 	var home := _mine(on_guard)      # back to the right-handed one
 	for limb: String in ["upperarm_R", "forearm_R"]:
-		p[limb] = (p[limb] as Vector3).rotated(Vector3.RIGHT, -0.55).rotated(Vector3.UP, 0.70 * smoothstep(0.0, 0.09, t))
+		p[limb] = (p[limb] as Vector3).rotated(Vector3.RIGHT, tip).rotated(Vector3.UP, (0.30 if level == "high" else 0.70) * smoothstep(0.0, 0.09, t))
 		p[limb] = Poses._toward(p[limb], home[limb], back)
-	p.chest = Quaternion(Vector3.UP, 0.30 * much) * (p.chest as Quaternion) * Quaternion(Vector3.RIGHT, -0.30)
+	p.chest = Quaternion(Vector3.UP, 0.30 * much) * (p.chest as Quaternion) * Quaternion(Vector3.RIGHT, 0.10 if level == "high" else -0.30)
 	return _mine(p)
 
 

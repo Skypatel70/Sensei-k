@@ -198,10 +198,11 @@ func _draw() -> void:
 		_bar(Vector2(size.x - 40 - wide, 36), wide, enemy_health, enemy_slow, RED, true, enemy_shown)
 	# How far you are in the kata.
 	var middle := size.x / 2.0
-	for i in steps.size():
-		var at := Vector2(middle + (i - (steps.size() - 1) / 2.0) * 34.0, 88)
-		draw_circle(at, 10, Color(0, 0, 0, 0.6))
-		draw_circle(at, 7, GOLD if i < step else Color.WHITE if i == step else Color(1, 1, 1, 0.28))
+	var foes: int = int(steps[-1].enemy) if steps else 0
+	for i in steps.size():      # one group of dots for every enemy
+		var at := Vector2(middle + (i - (steps.size() - 1) / 2.0) * 20.0 + (int(steps[i].enemy) - foes / 2.0) * 14.0, 88)
+		draw_circle(at, 9, Color(0, 0, 0, 0.6))
+		draw_circle(at, 6, GOLD if i < step else Color.WHITE if i == step else Color(1, 1, 1, 0.28))
 	# The enemy's patience, or the hold on the ready stance.
 	if patience != null:
 		var at := Vector2(size.x - 40 - wide, 68)      # under the enemy's health

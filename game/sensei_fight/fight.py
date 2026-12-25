@@ -9,10 +9,10 @@ from dataclasses import asdict, dataclass, replace
 
 import numpy as np
 
-from sensei_k.biomechanics import LEGS, TOLERANCE, compare, turn_between
+from sensei_k.biomechanics import LEGS, TOLERANCE, compare, features, turn_between
 from sensei_k.coaching import corrections, turn_cue
 
-from .judge import EASE, MIN_COVERAGE, judge, see
+from .judge import EASE, MIN_COVERAGE, judge, rivals, see
 
 
 @dataclass(frozen=True)
@@ -39,7 +39,9 @@ TURN_TIME_S = 2.5      # extra time to turn, at most twice per attack
 TURN_AGAIN_S = 4.0     # between two spoken turn hints
 RECOVER_S = 1.8        # after a hit lands, the enemy steps back this long
 MISSES = 3
+BREATH = 10            # health you get back when an enemy falls; there are eight of them
 HELPED_MATCH = 65      # once the teacher has shown the move
+HELPED_ARM = 0.28      # for the camera angles that shorten a punch
 HIDDEN_S = 3.0         # a step out of the picture and back is no reason to stop
 UNSEEN_S = 0.4         # but say at once what the camera cannot see
 STUCK_S = 1.0          # standing in a pose this long: say what is missing
@@ -62,17 +64,29 @@ class Move:
     kind: str           # "block" or "strike"
     limb: str           # which hand does it, "left" or "right"
     seconds: float      # how long the teacher takes to show it
+    rivals: tuple = ()  # the features of moves in which this arm does something else
+
+    @property
+    def meets(self):
+        """How high the attack comes that this move answers."""
+        name = self.step.name.lower()
+        return "high" if "rising" in name else "middle" if "knife" in name else "low"
 
 
-def plan_moves(kata, encounters):
+def plan_moves(kata, encounters, shown=None):
+    """encounters: the steps that belong to every enemy. shown: how a camera sees each
+    step, with the arms that the teacher's own camera could not see."""
+    targets = [step.target if shown is None else features(shown[i]) for i, step in enumerate(kata.steps)]
     moves = []
     for number, steps in enumerate(encounters):
         for i, index in enumerate(steps):
-            step = kata.steps[index]
-            kind = "block" if "block" in step.name.lower() else "strike"
-            moves.append(Move(step, kata.steps[index - 1].target, number, i == len(steps) - 1, kind,
-                              "left" if step.name.lower().startswith("left") else "right",
-                              (step.clip_ms[1] - step.clip_ms[0]) / 1000))
+            step, last = replace(kata.steps[index], target=targets[index]), i == len(steps) - 1
+            # The move that ends an enemy strikes, whatever its name: a rising block
+            # with a shout goes into the jaw, a knife hand into the neck.
+            kind = "block" if "block" in step.name.lower() and not last else "strike"
+            limb = "left" if step.name.lower().startswith("left") else "right"
+            moves.append(Move(step, targets[index - 1], number, last, kind, limb,
+                              (step.clip_ms[1] - step.clip_ms[0]) / 1000, rivals(kata.steps, targets, index, limb)))
     return moves
 
 
@@ -140,7 +154,7 @@ class Fight:
         else:
             verdict = judge(you, self.move, self.ease, self.front, self.own, self.ready_own)
             match = verdict.match
-        seen = match is not None and match.coverage >= MIN_COVERAGE
+        seen = verdict.seen if verdict else match is not None and match.coverage >= MIN_COVERAGE
         if seen or self.last_seen is None:
             self.last_seen = now
         hidden = now - self.last_seen > HIDDEN_S
@@ -188,7 +202,7 @@ class Fight:
     @property
     def ease(self):
         """How strict to be now."""
-        return replace(EASE["Beginner"], match=HELPED_MATCH) if self.helped else EASE[self.difficulty.name]
+        return replace(EASE["Beginner"], match=HELPED_MATCH, arm=HELPED_ARM) if self.helped else EASE[self.difficulty.name]
 
     @property
     def entrance(self):
@@ -373,6 +387,8 @@ class Fight:
                         hits=self.hits_taken, shown=self.shown, say="Well done. All enemies are down.")
             return
         new = self.move.enemy != move.enemy
+        if new:
+            self.health = min(100, self.health + BREATH)
         self._new_try(now + (self.difficulty.linger + self.entrance if new else 0.6))
         self._event("land", **event, say="" if new else self._call(new=False))
         if new:

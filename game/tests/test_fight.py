@@ -1,4 +1,5 @@
 """Run with: python -m pytest"""
+import json
 import sys
 import time
 from pathlib import Path
@@ -11,6 +12,7 @@ sys.path[:0] = [str(GAME), str(GAME.parent / "app")]
 
 from sensei_fight.body import Feet, Refine  # noqa: E402
 from sensei_fight.fight import (HOLD_S, MISSES, STILL_S, Fight, plan_moves)  # noqa: E402
+from sensei_fight.judge import see  # noqa: E402
 from sensei_k import kata as kata_module  # noqa: E402
 from sensei_k.biomechanics import turn  # noqa: E402
 
@@ -74,6 +76,60 @@ def test_the_right_moves_win(kata, poses, difficulty, camera):
     lands = [e for e in p.log if e["name"] == "land"]
     assert [e["kind"] for e in lands] == ["block", "strike", "block", "strike"]
     assert [e["ko"] for e in lands] == [False, True, False, True]
+
+
+@pytest.fixture(scope="module")
+def shown():
+    """The end of every step, as a camera sees it."""
+    return np.load(GAME / "motions" / "heian_shodan_moves.npz")["shown"].astype(float)
+
+
+@pytest.fixture(scope="module")
+def whole(kata, shown):
+    fights = json.loads((GAME / "fights.json").read_text(encoding="utf-8"))["heian_shodan"]
+    return plan_moves(kata, [e["steps"] for e in fights], shown)
+
+
+def test_the_whole_kata_in_its_order(whole):
+    assert [m.step.number for m in whole] == list(range(2, 23))
+    assert [m.kind for m in whole if m.last] == ["strike"] * 8
+    first = [m for i, m in enumerate(whole) if i == 0 or whole[i - 1].last]
+    assert [m.step.degrees for m in first] == [90, -90, 0, -90, 90, 180, 90, -90]
+    assert {m.kind for m in first} == {"block"}
+
+
+@pytest.mark.parametrize("difficulty", ["Beginner", "Normal", "Master"])
+@pytest.mark.parametrize("camera", [0, 45])
+def test_the_whole_kata_wins(kata, whole, shown, difficulty, camera):
+    p = Player(kata, difficulty)
+    p.fight = Fight(kata.steps[0], whole, difficulty)
+    assert p.do(turned(shown[0], camera), 1) == ["enemy"]
+    for i, move in enumerate(whole):
+        want = ["land"] + (["won"] if i == 20 else ["enemy"] if move.last else [])
+        assert p.do(turned(shown[move.step.number - 1], camera), 1) == want, move.step.name
+    assert p.state["health"] == 100
+
+
+@pytest.mark.parametrize("difficulty", ["Beginner", "Normal", "Master"])
+def test_the_move_before_or_after_never_counts(kata, whole, shown, difficulty):
+    """Standing on in the last move, or doing the next one early, is not this move."""
+    for i, move in enumerate(whole):
+        for other in (i, i + 2):         # in shown, move i is at i + 1
+            p = Player(kata, difficulty)
+            p.fight = Fight(kata.steps[0], whole, difficulty)
+            p.do(shown[0], 1)
+            p.fight.index, p.fight.arrive = i, 0
+            p.fight.own = see(shown[i])
+            assert "land" not in p.do(shown[other], 1), (move.step.name, other)
+
+
+def test_a_fallen_enemy_gives_breath_back(kata, poses):
+    p = Player(kata, "Normal")
+    p.do(poses[0], 1)
+    p.fight.health = 50
+    p.do(poses[1], 1)
+    p.do(poses[2], 1)
+    assert p.state["health"] == 60
 
 
 def test_doing_nothing_on_beginner_waits_and_costs_nothing(kata, poses):

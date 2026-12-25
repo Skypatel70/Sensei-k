@@ -25,7 +25,7 @@ const FOES := {
 		"yaw": 62.0, "far": 3.8, "high": -0.45, "fov": 48.0, "light": 0.75},
 	"spider": {"name": "KUMO", "says": "The Spider", "color": Color(0.42, 0.10, 0.58), "gi": Color(0.09, 0.07, 0.11),
 		"yaw": 60.0, "far": 3.9, "high": -0.75, "fov": 52.0, "light": 0.5}}
-const ATTACKS := ["kick", "punch", "round", "side"]
+const ATTACKS := {"low": ["kick", "punch", "round", "side"], "middle": ["punch", "round"], "high": ["punch"]}      # by how high they come
 const WIND_UP := {"block": 40.0, "strike": 34.0}   # pictures before contact in which the enemy starts to answer
 
 var link := Link.new()
@@ -174,7 +174,6 @@ func _happened(e: Dictionary) -> void:
 			if enemy:
 				enemy.queue_free()
 				enemy = null
-			player.go_home()
 			met = -1
 			_ready_screen()
 		"enemy":
@@ -267,17 +266,15 @@ func _spawn(number: int, seconds: float, linger: float) -> void:
 	var foe: Dictionary = FOES[entry]
 	enemy.dress({"gi": foe.gi, "trousers": foe.gi.darkened(0.15), "belt": foe.color.darkened(0.1),
 		"hair": Color(0.03, 0.025, 0.025), "mask": foe.gi.lightened(0.03), "headband": foe.color})
-	var blocker := "L"
 	for i in moves.size():
 		if int(moves[i].enemy) == number:
 			enemy.degrees = moves[i].degrees
 			_name_move(i)
-			blocker = "R" if moves[i].limb == "right" else "L"
+			_prepare(i)
 			break
 	enemy.show_pose(enemy.stand)
 	enemy.stance = _draw("stance", Enemy.STANCES)
-	enemy.kinds = [_draw("attack", ATTACKS), _draw("attack", ATTACKS), _draw("attack", ATTACKS)]
-	enemy.next_attack(blocker)
+	enemy.next_attack()
 	enemy.entrance(entry, seconds + linger, linger)
 	linger_until = minf(linger_until, time + linger)
 	enemy.cue.connect(_entry_cue.bind(enemy))
@@ -296,6 +293,19 @@ func _spawn(number: int, seconds: float, linger: float) -> void:
 		_sound("swell", -4.0)
 		_sound("drum", -2.0)
 		hud.introduce(foe.name, foe.says, foe.color.lightened(0.35))
+
+
+## What the enemy does until this move answers it: the attack, and from where.
+func _prepare(index: int) -> void:
+	var move: Dictionary = moves[index]
+	var kinds: Array = ATTACKS[move.meets]
+	enemy.goal_degrees = move.degrees
+	enemy.again = move.kind == "block"
+	if index > 0 and moves[index - 1].kind == "strike" and not enemy.again:
+		enemy.near = 1.6       # shaken by the last blow, it does not get far
+	if enemy.again:
+		enemy.next = {"level": move.meets, "blocker": "R" if move.limb == "right" else "L",
+			"kinds": range(3).map(func(_n: int) -> String: return _draw("attack " + move.meets, kinds))}
 
 
 func _entry_cue(sound: String, hard: float, who: Enemy) -> void:
@@ -318,13 +328,16 @@ func _land(e: Dictionary) -> void:
 	hud.enemy_health = 1.0 - float(all.find(move) + 1) / all.size()
 	if not e.ko:
 		_name_move(int(e.move) + 1)
+	if enemy and not e.ko:
+		_prepare(int(e.move) + 1)
+		if enemy.again and enemy.mode in ["guard", "open"]:
+			enemy.next_attack()
 	if enemy == null:
 		return
 	enemy.power = e.power
 	if e.ko:
 		enemy.fall_kind = _draw("fall low", ["fall", "slip", "flip"]) if not move.high else _draw("fall high", ["kneel", "spin"])
 	enemy.landed = met == int(e.move) and enemy.mode not in ["meet_block", "meet_strike"]      # the blow itself was already seen
-	enemy.degrees = move.degrees
 	if e.ko:
 		linger_until = time + 1.7
 		linger_degrees = move.degrees
@@ -469,7 +482,7 @@ func _meet() -> void:
 	# The arm that strikes must be the one on the screen.
 	if met == index or player.last_mix[5 if move.limb == "right" else 3] < 0.5:
 		return
-	enemy.degrees = move.degrees
+	enemy.goal_degrees = move.degrees
 	enemy.low = not move.high
 	enemy.arm = "R" if move.limb == "right" else "L"
 	enemy.watch(player)
@@ -544,6 +557,8 @@ func _aim(delta: float) -> void:
 		shot = want
 		shot_at = time
 	var behind := clampf(degrees * 0.36, -50, 50)
+	if degrees > 135.0:      # over the other shoulder, or the enemy's back would hide you
+		behind = 148.0
 	var square := degrees - 90.0 if degrees > 0.0 else degrees + 90.0
 	var side := behind + clampf(square - behind, -45.0, 45.0)
 	var yaw := behind
