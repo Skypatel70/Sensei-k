@@ -1,15 +1,25 @@
-"""Animate the kata moves from key poses, the way an animator would.
+"""Animate Heian Shodan from the rules of the form, the way an animator would.
 
     python tools/animate.py            (from the game folder)
 
-Filtering a camera's guesses can only make them less shaky. Here the teacher's
-recording gives a handful of key poses, and everything between them is made:
-  - a standing foot has one exact place on the floor, a stepping foot flies an arc;
-  - the hips travel on their own curve, and the legs are solved from the hips and
-    feet (inverse kinematics);
-  - speed and acceleration never jump, and the hips lead, then chest, then arms;
-  - the timing is that of a brisk kata, not of the slow lesson.
-Writes motions/<kata>_moves.json for Godot and .npz for matching the player.
+A tracked video gives poses that are almost right: stances of every width, hips that
+are not quite square, feet that point away. So nothing here is copied from a video.
+Every pose is set up from what Shotokan asks for:
+  - front stance: two shoulders long and hips wide, front knee over the foot, back leg
+    straight, back foot turned out 35 degrees. Back stance: heels on one line, the
+    weight over the bent back leg;
+  - hips half turned away in the blocks, square in the punches, and always level;
+  - every block starts from its crossed arms, every punch from the hip, and the
+    technique ends just after the foot is down;
+  - the stepping foot passes close to the standing one.
+Between the poses a standing foot stays in one place, the legs are solved from the hips
+and feet (inverse kinematics), and speed and acceleration never jump.
+Writes motions/heian_shodan_moves.json for Godot and .npz for matching the player.
+
+The rules compare the player with these poses as a webcam sees them, which is not quite
+how they are: a punch at the camera looks short, a hip half hidden looks turned. So their
+targets lie halfway between this fighter as tracked through a virtual webcam
+(motions/camera_poses.json) and the filmed teacher, tracked in the same way.
 """
 import json
 import sys
@@ -19,99 +29,65 @@ import numpy as np
 
 GAME = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(GAME), str(GAME.parent / "app")]
-from sensei_fight.motion import BONES, build, directions  # noqa: E402
+from sensei_fight.motion import build, directions  # noqa: E402
 from sensei_k.biomechanics import turn as turn_body  # noqa: E402
 
 FPS = 60
 # The fighter's own measures in metres (godot/fighter.glb). Here x is the
 # fighter's right, y is up and -z is the front of the kata, as in Godot.
 THIGH, SHIN, ANKLE, HIP_SIDE = 0.4144, 0.4148, 0.0692, 0.1058
+UPPER, FORE, SHOULDER_SIDE, SHOULDER_UP = 0.246, 0.254, 0.182, 0.449
 FLIP = np.array([-1.0, -1.0, 1.0])          # to and from the tracker's axes
 UP = np.array([0.0, 1.0, 0.0])
+FLAT = np.array([1.0, 0.0, 1.0])
 
-# Every key: is it held, which picture shows it, seconds since the key before it,
-# where the head looks (degrees to the left), and which foot moved to get here:
-# "fly" is in the air, "land" is down in the place it has in the next held key.
-KEYS = [
-    (1, True, 240, 0.0, 0, {}),
-    # Left down block: look, cross the arms, step, sweep down.
-    (2, False, 289, 0.24, 70, {"L": "fly"}), (2, True, 308, 0.26, 85, {"L": "land"}),
-    (2, False, 332, 0.27, 85, {"L": "land"}), (2, False, 362, 0.14, 85, {}), (2, True, 418, 0.24, 85, {}),
-    # Right lunge punch: the feet pass, the foot lands, the hips turn, the fist arrives.
-    (3, False, 455, 0.28, 85, {"R": "fly"}), (3, False, 472, 0.23, 85, {"R": "land"}),
-    (3, False, 499, 0.12, 85, {}), (3, True, 566, 0.22, 85, {}),
-    # Turn right all the way round: right down block.
-    (4, False, 623, 0.24, 70, {"R": "fly"}), (4, False, 634, 0.20, -30, {"R": "fly"}),
-    (4, True, 655, 0.28, -85, {"R": "land"}), (4, False, 686, 0.27, -85, {"R": "land"}),
-    (4, False, 716, 0.14, -85, {}), (4, True, 768, 0.24, -85, {}),
-    # Right hammer fist: pull in, swing over the head, strike.
-    (5, False, 816, 0.26, -85, {"R": "land"}), (5, False, 834, 0.16, -85, {}), (5, False, 848, 0.18, -85, {}),
-    (5, False, 865, 0.18, -85, {"R": "fly"}), (5, True, 905, 0.26, -85, {"R": "land"}),
-    # Left lunge punch.
-    (6, False, 957, 0.28, -85, {"L": "fly"}), (6, False, 984, 0.23, -85, {"L": "land"}),
-    (6, False, 993, 0.12, -85, {}), (6, True, 1074, 0.22, -85, {}),
-    # Turn left to the front: left down block, then three rising blocks forward.
-    (7, False, 1138, 0.28, -20, {"L": "fly"}), (7, False, 1163, 0.22, 0, {"L": "land"}),
-    (7, False, 1200, 0.16, 0, {}), (7, True, 1287, 0.24, 0, {}),
-    (8, False, 1349, 0.32, 0, {"R": "fly"}), (8, False, 1387, 0.27, 0, {"R": "land"}),
-    (8, False, 1436, 0.18, 0, {}), (8, True, 1511, 0.26, 0, {}),
-    (9, False, 1557, 0.28, 0, {"L": "fly"}), (9, False, 1602, 0.24, 0, {"L": "land"}),
-    (9, False, 1636, 0.17, 0, {}), (9, True, 1693, 0.24, 0, {}),
-    (10, False, 1729, 0.28, 0, {"R": "fly"}), (10, False, 1775, 0.24, 0, {"R": "land"}),
-    (10, False, 1811, 0.17, 0, {}), (10, True, 1839, 0.24, 0, {}),
-    # Three quarters round to the left: left down block, right lunge punch.
-    (11, False, 1861, 0.30, 75, {"L": "fly"}), (11, False, 1884, 0.29, 220, {"L": "fly"}),
-    (11, False, 1917, 0.28, 270, {"L": "land"}), (11, False, 1940, 0.16, 270, {}), (11, True, 2008, 0.24, 270, {}),
-    (12, False, 2052, 0.28, 270, {"R": "fly"}), (12, False, 2083, 0.23, 270, {"R": "land"}),
-    (12, False, 2104, 0.12, 270, {}), (12, True, 2176, 0.22, 270, {}),
-    # Turn right all the way round: right down block, left lunge punch.
-    (13, False, 2206, 0.26, 250, {"R": "fly"}), (13, False, 2222, 0.24, 150, {"R": "fly"}),
-    (13, False, 2249, 0.28, 95, {"R": "land"}), (13, False, 2281, 0.17, 90, {}), (13, True, 2346, 0.25, 90, {}),
-    (14, False, 2399, 0.28, 90, {"L": "fly"}), (14, False, 2433, 0.23, 90, {"L": "land"}),
-    (14, False, 2448, 0.12, 90, {}), (14, True, 2537, 0.22, 90, {}),
-    # Turn left to the back: left down block, then three lunge punches.
-    (15, False, 2578, 0.28, 150, {"L": "fly"}), (15, False, 2613, 0.22, 180, {"L": "land"}),
-    (15, False, 2647, 0.16, 180, {}), (15, True, 2717, 0.24, 180, {}),
-    (16, False, 2764, 0.28, 180, {"R": "fly"}), (16, False, 2792, 0.23, 180, {"R": "land"}),
-    (16, False, 2811, 0.12, 180, {}), (16, True, 2876, 0.22, 180, {}),
-    (17, False, 2910, 0.28, 180, {"L": "fly"}), (17, False, 2946, 0.23, 180, {"L": "land"}),
-    (17, False, 2973, 0.12, 180, {}), (17, True, 3018, 0.22, 180, {}),
-    (18, False, 3060, 0.28, 180, {"R": "fly"}), (18, False, 3087, 0.23, 180, {"R": "land"}),
-    (18, False, 3094, 0.12, 180, {}), (18, True, 3136, 0.22, 180, {}),
-    # Three quarters round to the left: four knife-hand blocks in back stance.
-    (19, False, 3173, 0.32, 270, {"L": "fly"}), (19, False, 3193, 0.36, 410, {"L": "fly"}),
-    (19, False, 3223, 0.34, 450, {"L": "land"}), (19, False, 3248, 0.16, 450, {}), (19, True, 3303, 0.24, 450, {}),
-    (20, False, 3372, 0.28, 420, {"R": "fly"}), (20, False, 3397, 0.24, 405, {"R": "land"}),
-    (20, False, 3409, 0.14, 405, {}), (20, True, 3472, 0.24, 405, {}),
-    (21, False, 3526, 0.26, 330, {"R": "fly"}), (21, False, 3557, 0.22, 275, {"R": "land"}),
-    (21, False, 3583, 0.16, 270, {}), (21, True, 3663, 0.24, 270, {}),
-    (22, False, 3703, 0.28, 300, {"L": "fly"}), (22, False, 3726, 0.24, 315, {"L": "land"}),
-    (22, False, 3734, 0.14, 315, {}), (22, True, 3795, 0.24, 315, {}),
-    # Finish: the front foot comes back, the ready stance again.
-    (23, False, 3835, 0.34, 345, {"L": "fly"}), (23, False, 3860, 0.34, 360, {"L": "land"}), (23, True, 3925, 0.40, 360, {}),
+LONG, WIDE, LOW = 0.94, 0.24, 0.655          # front stance, and how high the hips are in it
+BACK_LONG, BACK_LOW, BACK_PART = 0.80, 0.665, 0.32      # back stance: the hips are this far from the back foot
+READY_WIDE, READY_HIGH = 0.32, 0.865
+TURNED = 42                                  # half turned away, in the blocks
+AHEAD = 0.12                                 # the hips are at most this far before the middle of a front stance
+
+# step, the foot that moves, which way (degrees to the left of the front, never wrapping),
+# the technique, and how the foot gets there: seconds, the way the hips face, for every
+# moment it is in the air; then the seconds to landing, and to the end of the technique.
+STEPS = [
+    (2, "L", 90, "down", [(0.30, 30), (0.24, 70)], 0.24, 0.26),
+    (3, "R", 90, "punch", [(0.28, 80)], 0.24, 0.24),
+    (4, "R", -90, "down", [(0.28, 50), (0.24, -35)], 0.26, 0.26),
+    (5, "R", -90, "hammer", [(0.28, -35), (0.24, -45)], 0.24, 0.24),
+    (6, "L", -90, "punch", [(0.28, -80)], 0.24, 0.24),
+    (7, "L", 0, "down", [(0.30, -50)], 0.26, 0.26),
+    (8, "R", 0, "rise", [(0.32, -10)], 0.27, 0.27),
+    (9, "L", 0, "rise", [(0.30, 10)], 0.26, 0.26),
+    (10, "R", 0, "rise", [(0.30, -10)], 0.26, 0.26),
+    (11, "L", 270, "down", [(0.32, 85), (0.30, 185)], 0.28, 0.26),
+    (12, "R", 270, "punch", [(0.28, 260)], 0.24, 0.24),
+    (13, "R", 90, "down", [(0.28, 230), (0.24, 145)], 0.26, 0.26),
+    (14, "L", 90, "punch", [(0.28, 100)], 0.24, 0.24),
+    (15, "L", 180, "down", [(0.30, 130)], 0.26, 0.26),
+    (16, "R", 180, "punch", [(0.28, 170)], 0.24, 0.24),
+    (17, "L", 180, "punch", [(0.28, 190)], 0.24, 0.24),
+    (18, "R", 180, "punch", [(0.28, 170)], 0.24, 0.24),
+    (19, "L", 450, "knife", [(0.34, 265), (0.34, 365)], 0.32, 0.27),
+    (20, "R", 405, "knife", [(0.30, 420)], 0.26, 0.26),
+    (21, "R", 270, "knife", [(0.30, 350)], 0.28, 0.27),
+    (22, "L", 315, "knife", [(0.30, 295)], 0.26, 0.26),
 ]
-# The video cuts from camera to camera. Its first picture, and the seconds of the cuts:
-FIRST, CUTS_S = 330, (53.6, 72.53, 96.9, 116.4)
+FIRST = 330                    # the first picture of the video that was tracked
 # An arm behind the body is only guessed. The same arm shows well in another move,
 # or the other arm does in the mirrored one: (step, arm): (step, arm to take).
 OTHER_VIEW = {(3, "L"): (17, "R"), (6, "R"): (17, "R"), (7, "R"): (2, "R"), (9, "L"): (8, "R"), (9, "R"): (8, "L"),
               (10, "R"): (8, "R"), (10, "L"): (8, "L"), (12, "L"): (17, "R"), (14, "R"): (17, "R"), (16, "L"): (17, "R"),
               (18, "L"): (17, "R"), (20, "L"): (21, "L"), (22, "R"): (19, "R")}
-FLUNG = {2222: "R", 3193: "R"}  # in a spin an arm can be flung out; the animation goes straight on to the next pose
-GUESSED = 0.4                  # an arm seen less than this in a key between two poses is not used
 HELD_S = 0.12                  # shortest stop in a held key
 LEAD_S = {"hips": 0.035, "chest": 0.015, "arms": -0.015}
 REACH = 0.985                  # a leg this straight looks straight; the last bit snaps the knee
-LIFT = 0.055                   # a karate step skims the floor
+STRAIGHT = 172                 # an elbow is never locked
+LIFT = 0.035                   # a karate step skims the floor
 
 
 def unit(v):
     return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-9)
-
-
-def bearing(v):
-    """Degrees to the left of the front."""
-    return np.degrees(np.arctan2(-v[..., 0], -v[..., 2]))
 
 
 def toward(degrees):
@@ -159,12 +135,17 @@ def spline(knots, values):
     return curve_at
 
 
-def soft_floor(x, reach, sigma):
-    """Never above the lowest value within `reach` pictures, and smooth."""
-    near = np.lib.stride_tricks.sliding_window_view(np.pad(x, reach, mode="edge"), 2 * reach + 1).min(axis=1)
+def soft(x, sigma):
+    """Each value with its neighbours, `sigma` pictures wide."""
     wide = int(4 * sigma + 0.5)
     bell = np.exp(-0.5 * (np.arange(-wide, wide + 1) / sigma) ** 2)
-    return np.convolve(np.pad(near, wide, mode="edge"), bell / bell.sum(), mode="valid")
+    x = np.pad(x, [(wide, wide)] + [(0, 0)] * (x.ndim - 1), mode="edge")
+    return np.apply_along_axis(np.convolve, 0, x, bell / bell.sum(), mode="valid")
+
+
+def soft_floor(x, reach, sigma):
+    """Never above the lowest value within `reach` pictures, and smooth."""
+    return soft(np.lib.stride_tricks.sliding_window_view(np.pad(x, reach, mode="edge"), 2 * reach + 1).min(axis=1), sigma)
 
 
 def curve(times, values, held, at):
@@ -194,42 +175,209 @@ def leg(hip, ankle, knee):
     return unit(way * along + knee * out), unit(way * (far - along) - knee * out)
 
 
-def one_room(body, plan):
-    """Turn every picture so that the front of the kata is ahead, whichever camera took it."""
-    body = body.copy()
-    held = [(round(s["keyframe_ms"] * plan["fps"] / 1000) - FIRST, s["camera_degrees"]) for s in plan["steps"]]
-    cuts = [0] + [round(c * plan["fps"]) - FIRST for c in CUTS_S] + [len(body)]
-    for a, b in zip(cuts, cuts[1:]):
-        degrees = next(d for f, d in held if a <= f < b)
-        for pose in body[a:b]:
-            pose[:, :3] = turn_body(pose[:, :3], -degrees)
-    return body
+OTHER = {"L": "R", "R": "L"}
+LEFT = {"L": 1, "R": -1}
 
 
-def fill_arms(ways, seen):
-    """Put the arms the camera could not see where another picture shows them."""
-    arms = {"L": (2, 3), "R": (4, 5)}
-    chest = [axes(w[1], w[12]) for w in ways]
-    local = {s: np.array([(c @ w[list(i)].T).T for c, w in zip(chest, ways)]) for s, i in arms.items()}
-    held = {step: i for i, (step, stays, *_) in enumerate(KEYS) if stays}
-    good = {s: [(seen[i][s] >= GUESSED or KEYS[i][0] < 6) and FLUNG.get(KEYS[i][2]) != s for i in range(len(KEYS))] for s in arms}
-    source = {s: v.copy() for s, v in local.items()}
-    for (step, s), (other, t) in OTHER_VIEW.items():
-        local[s][held[step]] = source[t][held[other]] * ([1, 1, 1] if s == t else [-1, 1, 1])
-        good[s][held[step]] = True
-    for s, parts in arms.items():
-        sure = np.flatnonzero(good[s])
-        for i, (w, c) in enumerate(zip(ways, chest)):
-            if not good[s][i]:
-                a, b = sure[sure < i].max(), sure[sure > i].min()
-                part = sum(k[3] for k in KEYS[a + 1:i + 1]) / sum(k[3] for k in KEYS[a + 1:b + 1])
-                local[s][i] = unit(local[s][a] * (1 - part) + local[s][b] * part)
-            w[list(parts)] = local[s][i] @ c
+def bend(way, opening, elbow):
+    """The two bones of an arm that points along `way` and is open this much, the elbow toward `elbow`."""
+    far = np.sqrt(UPPER ** 2 + FORE ** 2 - 2 * UPPER * FORE * np.cos(np.radians(opening)))[..., None]
+    way = unit(way)
+    elbow = unit(elbow - way * (elbow * way).sum(-1, keepdims=True))
+    along = (UPPER ** 2 - FORE ** 2 + far ** 2) / (2 * far)
+    out = np.sqrt(np.maximum(UPPER ** 2 - along ** 2, 0))
+    return unit(way * along + elbow * out), unit(way * (far - along) - elbow * out)
+
+
+def arm(s, chest, way, forward, out, up, elbow):
+    """Where the fist is: forward, out to the arm's own side and up from the middle of the hips, seen
+    along `way`. elbow: forward, out, up. Returns, as the chest has them, the line from shoulder to fist,
+    the way to the elbow, and how far the elbow is open in degrees."""
+    f, side = toward(way), toward(way + 90) * LEFT[s]
+    own = axes(toward(chest + 90.0), UP)
+    line = own @ (f * forward + side * out + UP * up) - [-LEFT[s] * SHOULDER_SIDE, SHOULDER_UP, 0.0]
+    far = np.linalg.norm(line)
+    opening = np.degrees(np.arccos(np.clip((UPPER ** 2 + FORE ** 2 - far ** 2) / (2 * UPPER * FORE), -1, 1)))
+    opening = min(opening, STRAIGHT)
+    far = np.sqrt(UPPER ** 2 + FORE ** 2 - 2 * UPPER * FORE * np.cos(np.radians(opening)))
+    return dict(line=unit(line) * far, elbow=own @ unit(f * elbow[0] + side * elbow[1] + UP * elbow[2]), opening=opening)
+
+
+# Where the arms are, by name. `c` is the way the chest faces and `r` the way of the move.
+ARMS = {
+    "ready": lambda s, c, r: arm(s, c, c, 0.17, 0.10, -0.01, (-0.5, 1, 0)),
+    # At the hip: the elbow straight back, the fist just over the belt.
+    "hip": lambda s, c, r: arm(s, c, c, 0.06, 0.17, 0.215, (-1, 0.1, -0.2)),
+    # A straight punch ends in the middle, at the height of the solar plexus.
+    "punch": lambda s, c, r: arm(s, c, r, 0.60, 0.0, 0.33, (0, 0.4, -1)),
+    # The other arm points at the enemy until the hips turn.
+    "guide": lambda s, c, r: arm(s, c, r, 0.46, 0.02, 0.26, (0, 0.6, -1)),
+    # Down block: from the other shoulder to a fist and a half over the front knee.
+    "down_start": lambda s, c, r: arm(s, c, c, 0.17, -0.15, 0.50, (0.5, 0.6, -1)),
+    "down": lambda s, c, r: arm(s, c, r, 0.40, 0.12, -0.02, (0.2, 0.5, -0.6)),
+    "low_guide": lambda s, c, r: arm(s, c, c, 0.36, -0.06, 0.10, (0, 0.8, -0.6)),
+    # Rising block: the arms cross before the chin; the forearm ends a fist before the forehead.
+    "rise_guard": lambda s, c, r: arm(s, c, r, 0.34, -0.02, 0.66, (0, 1, -0.6)),
+    "rise_start": lambda s, c, r: arm(s, c, c, 0.27, -0.03, 0.44, (0.1, 0.7, -1)),
+    "rise_leave": lambda s, c, r: arm(s, c, c, 0.21, 0.0, 0.52, (0.1, 1, -0.6)),
+    "rise": lambda s, c, r: arm(s, c, r, 0.29, -0.01, 0.745, (0.35, 1, -0.2)),
+    # Hammer fist: in to the other hip, over the head, down on the enemy.
+    "hammer_in": lambda s, c, r: arm(s, c, c, 0.20, -0.16, 0.24, (0.3, 1, -0.3)),
+    "hammer_up": lambda s, c, r: arm(s, c, c, 0.12, -0.04, 0.84, (0.7, 0.8, 0.1)),
+    "hammer": lambda s, c, r: arm(s, c, r, 0.55, 0.04, 0.42, (0, 0.6, -1)),
+    # Knife hand: from the other ear; it ends as high as the shoulder, the elbow bent square.
+    "knife_start": lambda s, c, r: arm(s, c, c, 0.14, -0.14, 0.60, (0.6, 0.6, -0.8)),
+    "knife_guide": lambda s, c, r: arm(s, c, r, 0.42, 0.0, 0.30, (0, 0.8, -0.8)),
+    "knife": lambda s, c, r: arm(s, c, r, 0.44, 0.10, 0.44, (0, 0.25, -1)),
+    "knife_other": lambda s, c, r: arm(s, c, c, 0.16, 0.0, 0.27, (-0.6, 1, -0.5)),
+}
+
+
+def stance(kind, s, r, standing):
+    """The front foot `s` one stance ahead of the standing one, and where the hips are."""
+    if kind == "knife":
+        front = standing + toward(r) * BACK_LONG
+        return front, standing + toward(r) * BACK_LONG * BACK_PART, BACK_LOW
+    front = standing + toward(r) * LONG + toward(r + 90) * LEFT[s] * WIDE
+    return front, None, LOW
+
+
+def hips_between(front, back, r, facing, s, low):
+    """In a front stance: as far forward as the straight back leg lets them."""
+    middle = (front + back) / 2
+    joint = -toward(facing + 90) * LEFT[s] * HIP_SIDE
+    for ahead in np.arange(AHEAD, -0.10, -0.002):
+        hips = middle + toward(r) * ahead + UP * low
+        if np.linalg.norm(hips + joint - back - UP * ANKLE) <= (THIGH + SHIN) * REACH:
+            break
+    return hips
+
+
+def key_poses():
+    """Hips, feet, arms and turns for every key, all in one room."""
+    feet = {"L": toward(90.0) * READY_WIDE / 2, "R": toward(-90.0) * READY_WIDE / 2}
+    keys = []
+
+    def key(step, seconds, held, hips, facing, look, toes, arms, r, air=None):
+        ways = {s: ARMS[arms[s]](s, facing, r) for s in "LR"}
+        keys.append(dict(step=step, seconds=seconds, held=held, hips=hips, facing=facing, look=look, toes=toes, arms=ways,
+                         feet={s: feet[s] + UP * (ANKLE + (LIFT if s == air else 0)) for s in "LR"}, air=air))
+
+    ready = {"L": "ready", "R": "ready"}
+    key(1, 0.0, True, UP * READY_HIGH, 0, 0, {"L": 25, "R": -25}, ready, 0)
+    before, looked, low = "ready", 0, READY_HIGH
+    for step, s, r, what, path, land, end in STEPS:
+        o, side = OTHER[s], LEFT[s]
+        standing = feet[o].copy()
+        front, over, high = stance(what, s, r, standing)
+        out = 88 if what == "knife" else 35
+        toes = {s: r, o: r - side * out}
+        final = {"punch": r, "hammer": r - side * 25}.get(what, r - side * TURNED)
+        coil = r - side * 25 if what == "punch" else r + side * (5 if what in ("rise", "hammer") else 12)
+        was_out = keys[-1]["toes"][o]
+        pulls = {"down": "down_start", "knife": "knife_start", "rise": "hip", "punch": "hip", "hammer": "hammer_in"}[what]
+        # In the air: close to the standing foot, the hips over it.
+        for i, (seconds, facing) in enumerate(path):
+            part = (i + 1) / (len(path) + 1)
+            feet[s] = standing + toward(facing + 90) * side * 0.17 + toward(facing) * 0.02
+            hips = standing + toward(facing + 90) * side * 0.06 + UP * (low + (high - low) * part)
+            arms = {s: pulls, o: {"down": "low_guide", "knife": "knife_guide", "rise": "rise_guard", "punch": "guide",
+                                  "hammer": "hip"}[what]}
+            if what == "hammer":
+                feet[s] = standing + toward(r) * (0.42, 0.55)[i] + toward(r + 90) * side * WIDE * 0.6
+                hips = (feet[s] + standing) / 2 + UP * (0.76, 0.78)[i]
+                arms[s] = ("hammer_in", "hammer_up")[i]
+            turning = {s: facing, o: was_out + (toes[o] - was_out) * min(1, part * 1.3)}
+            key(step, seconds, False, hips, facing, looked + (r - looked) * min(1, 0.3 + part), turning, arms, facing, air=s)
+        # The foot is down, the arms are still drawn: then hips and arms go together.
+        feet[s] = front
+        place = lambda facing: over + UP * high if over is not None else hips_between(front, standing, r, facing, s, high)
+        arms = {"down": {s: "down_start", o: "low_guide"}, "knife": {s: "knife_start", o: "knife_guide"},
+                "rise": {s: "rise_start", o: "rise_leave"}, "punch": {s: "hip", o: "guide"},
+                "hammer": {s: "hammer_up", o: "hip"}}[what]
+        key(step, land, False, place(coil) - toward(r) * 0.05, coil, r, toes, arms, r)
+        arms = {"knife": {s: "knife", o: "knife_other"}}.get(what, {s: what, o: "hip"})
+        key(step, end, True, place(final), final, r, toes, arms, r)
+        looked, low = r, high
+    # Finish: the front foot comes back, the ready stance again.
+    r = 360
+    standing = feet["R"].copy()
+    feet["L"] = standing + toward(r + 60) * 0.30
+    key(23, 0.36, False, (feet["L"] + standing) / 2 + UP * 0.80, 340, 350, {"L": 350, "R": 280}, {"L": "guide", "R": "knife_other"}, r, air="L")
+    feet["L"] = standing + toward(r + 90) * READY_WIDE
+    middle = (feet["L"] + standing) / 2
+    key(23, 0.40, False, middle + UP * 0.85, r, r, {"L": r + 25, "R": r - 25}, ready, r)
+    key(23, 0.40, True, middle + UP * READY_HIGH, r, r, {"L": r + 25, "R": r - 25}, ready, r)
+    return keys
+
+
+def animate():
+    keys = key_poses()
+    times = np.cumsum([k["seconds"] + (HELD_S if i > 1 and keys[i - 1]["held"] else 0) for i, k in enumerate(keys)])
+    held = [k["held"] for k in keys]
+    at = np.arange(0, times[-1] + HELD_S + 0.5 / FPS, 1 / FPS)
+    get = lambda f, part: curve(times, [np.asarray(f(k), float) for k in keys], held, at + LEAD_S[part])
+
+    # Feet: exactly still on the floor, one smooth arc from place to place.
+    feet, floor = {}, {}
+    for s in "LR":
+        feet[s] = np.repeat(keys[0]["feet"][s][None], len(at), axis=0)
+        floor[s] = np.ones(len(at), bool)
+        i = 0
+        while i < len(keys) - 1:
+            if keys[i + 1]["air"] != s:
+                i += 1
+                continue
+            j = i + 1
+            while keys[j]["air"] == s:
+                j += 1
+            t0 = times[i] + (HELD_S if held[i] and i else 0)
+            path = np.array([k["feet"][s] for k in keys[i:j + 1]])
+            flight = spline(np.r_[t0, times[i + 1:j + 1]], path)
+            now = (at > t0) & (at < times[j])
+            feet[s][now] = flight(at[now])
+            feet[s][now, 1] = np.maximum(feet[s][now, 1], ANKLE)
+            feet[s][at >= times[j]] = path[-1]
+            floor[s][now] = False
+            i = j
+
+    facing, chest_turn = get(lambda k: k["facing"], "hips"), get(lambda k: k["facing"], "chest")
+    w = np.zeros((len(at), 14, 3))
+    w[:, 0], w[:, 1] = toward(facing + 90), toward(chest_turn + 90)
+    w[:, 12], w[:, 13] = UP, toward(get(lambda k: k["look"], "hips"))
+
+    # Arms belong to the chest: the fists draw their lines in its space, and the elbows follow.
+    chest = axes(w[:, 1], w[:, 12])
+    for s, i in (("L", 2), ("R", 4)):
+        line, elbow, opening = (get(lambda k: k["arms"][s][part], "arms") for part in ("line", "elbow", "opening"))
+        for j, bone in enumerate(bend(line, opening, elbow)):
+            w[:, i + j] = np.einsum("nij,ni->nj", chest, unit(soft(bone, 1.6)))
+
+    # Hips on their own curve, as low as the legs need, and never in jumps.
+    hips = get(lambda k: k["hips"], "hips")
+    joint = {s: LEFT[s] * HIP_SIDE * w[:, 0] for s in "LR"}
+    limit = np.full(len(at), 9.0)
+    for s in "LR":
+        gap = (feet[s] - hips - joint[s]) * FLAT
+        limit = np.minimum(limit, feet[s][:, 1] + np.sqrt(np.maximum(((THIGH + SHIN) * REACH) ** 2 - (gap ** 2).sum(1), 0.01)))
+    hips[:, 1] = soft_floor(np.minimum(hips[:, 1], limit), 6, 4.5)
+    # A knee goes over its foot, and in a wide turn it goes round with the hips.
+    for s, i in (("L", 6), ("R", 8)):
+        toes = get(lambda k: k["toes"][s], "hips")
+        w[:, 10 + (s == "R")] = toward(toes)
+        w[:, i], w[:, i + 1] = leg(hips + joint[s], feet[s], toward(toes) + 0.25 * toward(facing))
+
+    spans, last = {}, 0
+    for step in sorted({k["step"] for k in keys}):
+        end = max(i for i, k in enumerate(keys) if k["step"] == step)
+        stop = round((times[end] + HELD_S / 2) * FPS) if step > 1 else 0
+        spans[step] = (last, stop)
+        last = stop
+    return w, hips, feet, floor, spans
 
 
 def shown_poses(points, plan):
-    """What a camera sees of every held pose, for the rules: the teacher as tracked,
-    front ahead, with the arms that were hidden taken from the other views."""
+    """Every held pose of the filmed teacher as tracked, front ahead, with the arms that were hidden taken from the other views."""
     poses = []
     for s in plan["steps"]:
         f = round(s["keyframe_ms"] * plan["fps"] / 1000) - FIRST
@@ -248,144 +396,26 @@ def shown_poses(points, plan):
     return np.array(poses)
 
 
-def key_poses(body, seen):
-    """Hips, feet and part directions for every key, all in one room.
-    seen: how well the camera saw every point in every picture."""
-    ways = [unit(directions(body[f - 2:f + 3]).mean(axis=0)) * FLIP for _, _, f, *_ in KEYS]
-    fill_arms(ways, [{s: seen[f - 2:f + 3][:, joints].mean(axis=0).min() for s, joints in (("L", [13, 15]), ("R", [14, 16]))}
-                     for _, _, f, *_ in KEYS])
-    keys, spots = [], {}
-    for (step, held, _, _, look, moves), w in zip(KEYS, ways):
-        right = unit(-w[0] * [1, 0, 1])
-        reach = {s: side * HIP_SIDE * right + THIGH * w[t] + SHIN * w[t + 1] for s, side, t in (("L", -1, 6), ("R", 1, 8))}
-        keys.append(dict(step=step, held=held, w=w, right=right, reach=reach, moves=moves, look=look))
-    flat = np.array([1.0, 0, 1.0])
-    for i, k in enumerate(keys):
-        if not spots:
-            spots = {s: k["reach"][s] * flat for s in "LR"}
-        for s, how in k["moves"].items():
-            other = "R" if s == "L" else "L"
-            shown = k if how == "fly" else next(q for q in keys[i:] if q["held"])
-            spots[s] = spots[other] + (shown["reach"][s] - shown["reach"][other]) * flat
-        on_floor = [s for s in "LR" if k["moves"].get(s) != "fly"]
-        k["feet"] = {s: spots[s] + UP * (ANKLE + (LIFT if s not in on_floor else 0)) for s in "LR"}
-        k["hips"] = np.mean([spots[s] - k["reach"][s] * flat for s in on_floor], axis=0)
-        k["hips"][1] = ANKLE - np.mean([k["reach"][s][1] for s in on_floor])
-    # The hips stay level in kata: flown-through keys follow the held ones around them.
-    stops = [i for i, k in enumerate(keys) if k["held"]]
-    for i, k in enumerate(keys):
-        if not k["held"]:
-            a, b = max(j for j in stops if j < i), min(j for j in stops if j > i)
-            level = np.interp(i, [a, b], [keys[a]["hips"][1], keys[b]["hips"][1]])
-            k["hips"][1] = level + 0.3 * (k["hips"][1] - level)
-            # The weight goes with the step, or the leg would reach its full
-            # length before the body arrives, and the knee would snap.
-            middle = (k["feet"]["L"] + k["feet"]["R"]) / 2 * flat + UP * k["hips"][1]
-            joint = {s: side * HIP_SIDE * k["right"] for s, side in (("L", -1), ("R", 1))}
-            for _ in range(20):
-                if max(np.linalg.norm(k["feet"][s] - k["hips"] - joint[s]) for s in "LR") < 0.90 * (THIGH + SHIN):
-                    break
-                k["hips"] += 0.1 * (middle - k["hips"])
-    return keys
-
-
-def animate(body, seen):
-    keys = key_poses(body, seen)
-    times = np.cumsum([k[3] + (HELD_S if i and KEYS[i - 1][1] and i > 1 else 0) for i, k in enumerate(KEYS)])
-    held = [k["held"] for k in keys]
-    at = np.arange(0, times[-1] + HELD_S + 0.5 / FPS, 1 / FPS)
-    get = lambda f, part=None: curve(times, [f(k) for k in keys], held, at + (LEAD_S[part] if part else 0))
-
-    # Feet: exactly still on the floor, one smooth arc from place to place.
-    feet, floor = {}, {}
-    for s in "LR":
-        feet[s] = np.repeat(keys[0]["feet"][s][None], len(at), axis=0)
-        floor[s] = np.ones(len(at), bool)
-        i = 0
-        while i < len(keys) - 1:
-            if s not in keys[i + 1]["moves"]:
-                i += 1
-                continue
-            j = i + 1
-            while keys[j]["moves"].get(s) == "fly":
-                j += 1
-            t0 = times[i] + (HELD_S if held[i] and i else 0)
-            path = np.array([k["feet"][s] for k in keys[i:j + 1]])
-            flight = spline(np.r_[t0, times[i + 1:j + 1]], path)
-            now = (at > t0) & (at < times[j])
-            feet[s][now] = flight(at[now])
-            if j == i + 1:                    # no key in the air: lift it halfway
-                part = (at[now] - t0) / (times[j] - t0)
-                feet[s][now, 1] += LIFT * 0.6 * (4 * part * (1 - part)) ** 3
-            feet[s][now, 1] = np.maximum(feet[s][now, 1], ANKLE)
-            feet[s][at >= times[j]] = path[-1]
-            floor[s][now] = False
-            i = j
-
-    # Turns as angles that never wrap. The hips go the way the head looks, and the
-    # chest and feet go with the hips, or half a turn could twist the body in two.
-    near = lambda to, v: to + (np.array([bearing(q) for q in v]) - to + 180) % 360 - 180
-    looks = np.array([float(k["look"]) for k in keys])
-    hip_lines = near(looks + 90, [k["w"][0] for k in keys])
-    turn = lambda angles, part: curve(times, angles, held, at + LEAD_S[part])
-    hip_line = turn(hip_lines, "hips")
-    chest_turn = turn(near(hip_lines, [k["w"][1] for k in keys]), "chest")
-    look = turn(looks, "hips")
-    tilt = lambda i, part: get(lambda k: k["w"][i][1:2], part)
-    spine = unit(get(lambda k: k["w"][12], "chest"))
-    w = np.zeros((len(at), 14, 3))
-    w[:, 0] = unit(toward(hip_line) + 0.5 * tilt(0, "hips") * UP)
-    w[:, 1] = unit(toward(chest_turn) + tilt(1, "chest") * UP)
-    w[:, 12], w[:, 13] = spine, toward(look)
-
-    # Arms belong to the chest: their curves are drawn in its space.
-    chest = axes(w[:, 1], spine)
-    for i in range(2, 6):
-        local = lambda k: axes(k["w"][1], k["w"][12]) @ k["w"][i]
-        w[:, i] = np.einsum("nij,ni->nj", chest, unit(get(local, "arms")))
-
-    # Hips on their own curve, as low as the legs need, and never in jumps.
-    hips = get(lambda k: k["hips"], "hips")
-    right = unit(-w[:, 0] * [1, 0, 1])
-    joint = {s: side * HIP_SIDE * right for s, side in (("L", -1), ("R", 1))}
-    long = (THIGH + SHIN) * REACH
-    limit = np.full(len(at), 9.0)
-    for s in "LR":
-        gap = (feet[s] - hips - joint[s]) * [1, 0, 1]
-        limit = np.minimum(limit, feet[s][:, 1] + np.sqrt(np.maximum(long ** 2 - (gap ** 2).sum(1), 0.01)))
-    low = np.minimum(hips[:, 1], limit)
-    hips[:, 1] = soft_floor(low, 6, 4.5)
-    # Knees belong to the hips: in a wide turn a knee must go round with them.
-    level = axes(unit(w[:, 0] * [1, 0, 1]), np.tile(UP, (len(at), 1)))
-    for s, i in (("L", 6), ("R", 8)):
-        local = lambda k: axes(unit(k["w"][0] * [1, 0, 1]), UP) @ (
-            k["w"][i] - k["w"][i + 1] + 0.25 * unit(k["w"][10 + (s == "R")] * [1, 0, 1]))
-        knee = np.einsum("nij,ni->nj", level, get(local))
-        w[:, i], w[:, i + 1] = leg(hips + joint[s], feet[s], knee)
-        toes = turn(near(hip_lines - 90, [k["w"][10 + (s == "R")] for k in keys]), "hips")
-        w[:, 10 + (s == "R")] = toward(toes)
-
-    spans, last = {}, 0
-    for step in sorted({k["step"] for k in keys}):
-        end = max(i for i, k in enumerate(keys) if k["step"] == step)
-        stop = round((times[end] + HELD_S / 2) * FPS) if step > 1 else 0
-        spans[step] = (last, stop)
-        last = stop
-    return w, hips, feet, floor, spans
-
-
-def main(kata="heian_shodan"):
-    body = np.load(GAME / "motions" / f"{kata}.npz")["body"].astype(float)
+def targets(form, kata):
+    """What a camera sees of every held pose, for the rules."""
     folder = GAME.parent / "app" / "katas" / kata
     plan = json.loads((folder / f"{kata}.blueprint.json").read_text(encoding="utf-8"))
     world = np.load(folder / f"{kata}.landmarks.npz")["world"].astype(float)
-    w, hips, feet, floor, spans = animate(one_room(body, plan), np.nan_to_num(world[:, :, 3]))
+    seen = np.array(json.loads((GAME / "motions" / "camera_poses.json").read_text()))
+    # Where the tracking was far off, it took one limb for the other.
+    far = (seen * form).sum(axis=-1) < 0.5
+    seen[far] = form[far]
+    return build(unit(seen + directions(shown_poses(world, plan))))
+
+
+def main(kata="heian_shodan"):
+    w, hips, feet, floor, spans = animate()
     (GAME / "motions" / f"{kata}_moves.json").write_text(json.dumps({
         "fps": FPS, "ways": w.round(4).reshape(len(w), -1).tolist(), "hips": hips.round(4).tolist(),
         "feet": np.concatenate([feet["L"], feet["R"]], axis=1).round(4).tolist()}, separators=(",", ":")))
-    np.savez_compressed(GAME / "motions" / f"{kata}_moves.npz", body=build(w * FLIP).astype(np.float32),
-                        feet=np.array([floor["L"], floor["R"]]).T, fps=FPS,
-                        steps=list(spans), spans=list(spans.values()), shown=shown_poses(world, plan).astype(np.float32))
+    body = build(w * FLIP).astype(np.float32)
+    np.savez_compressed(GAME / "motions" / f"{kata}_moves.npz", body=body, feet=np.array([floor["L"], floor["R"]]).T, fps=FPS,
+                        steps=list(spans), spans=list(spans.values()), shown=targets(w[[end for _, end in spans.values()]] * FLIP, kata).astype(np.float32))
     print(f"{len(w) / FPS:.1f} s, {spans}")
     return w, hips, feet, floor
 

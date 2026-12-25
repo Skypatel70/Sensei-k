@@ -67,12 +67,14 @@ this one, and keeps the rules (`fight.py`). Godot (`godot`) only draws what it i
 
 The fighter does not copy the camera picture by picture, which looks shaky. It plays
 animated moves as far along as your own body is (`sensei_fight/motion.py`). They are made by
-`tools/animate.py` from key poses: feet locked to the floor, legs solved from hips and feet
-(inverse kinematics), and smooth curves in between. A limb that is clearly somewhere else for
+`tools/animate.py` from the rules of the form: stance length and width, hips square or half turned,
+where every fist starts and ends. Feet stay locked to the floor, legs and arms are solved from hips,
+feet and fists (inverse kinematics), with smooth curves in between. A limb that is clearly somewhere else for
 a quarter of a second shows as you hold it. Your score always comes from your tracked body.
 
-To change a move, edit `KEYS` in `tools/animate.py` and run it (it needs scipy). The key poses
-come from `motions/heian_shodan.npz`, made by `tools/clean_motion.py`.
+To change a move, edit `STEPS`, `ARMS` or the stances in `tools/animate.py` and run it. The rules
+compare you with the same poses as a webcam sees them: halfway between this fighter tracked through a
+virtual webcam (`motions/camera_poses.json`) and the filmed teacher.
 
 Tests: `python -m pytest tests`. Pictures without a camera: `tests/record.py`, then `godot/replay.tscn`
 (`--entry=`, `--attack=`, `--stance=` and `--fall=` choose what is seen).
@@ -84,5 +86,5 @@ Tests: `python -m pytest tests`. Pictures without a camera: `tests/record.py`, t
 - `godot/fighter.glb`: the body comes from MakeHuman's base mesh, CC0. Made by `tools/build_fighter.py`.
 - Sounds (`tools/make_sounds.py`) and the dojo (`godot/dojo.gd`) are made by code here.
 - Sparks, dust and trails are in `godot/effects.gd`. The freeze and slow motion on a hit are `_hit_stop` in `godot/main.gd`; how the enemy answers your move is `meet` in `godot/enemy.gd`.
-- The recorded teacher's poses used for scoring and motion are in `app/katas` and `motions`. They come from a
+- The recorded teacher's poses, half of what the scoring compares with, are in `app/katas` and `motions`. They come from a
   copyrighted video, so replace them with your own recording before publishing.

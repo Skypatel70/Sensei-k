@@ -8,6 +8,7 @@ const Recorded := preload("res://recorded.gd")
 const GUARD_AT := 2.15
 const HIT_AT := 0.92          # where the player's fist ends
 const DEEP := 0.18            # from the middle of the body to the cloth in front
+const STAGGER_S := 0.30
 const FAST := ["landed", "approach", "attack", "blocked", "half_blocked", "down", "meet_block", "meet_strike", "deflected", "reel"]
 const REACH := {"kick": 1.28, "punch": 1.05, "round": 1.22, "side": 1.30}
 const PAST := {"kick": -0.04, "punch": 0.03, "round": -0.04, "side": -0.04}     # how far the foot or fist gets beyond the block
@@ -80,6 +81,8 @@ var hurt := Poses.hit()
 var folded := Poses.hit_low()
 # Meeting the player's own move:
 var reached := 0.0            # the same as shown: when the player already stands in the move, the enemy still takes its time
+var beaten := false           # goes down as soon as it can
+var haste := 4.0              # how much of its part it catches up with in a second
 var gave_up := -1.0           # how far the player's move was when the enemy stopped waiting for it
 var meet_part := 0.0          # 1 when the player's fist arrives
 var fist := Vector3.ZERO      # where that fist is
@@ -204,7 +207,16 @@ func _plant() -> void:
 	speed = Vector3.ZERO
 
 
+## Beaten. A body that only just began to stagger has a foot in the air: it finishes that step first.
+func go_down() -> void:
+	if mode == "reel" and clock < STAGGER_S:
+		beaten = true
+	else:
+		enter("down")
+
+
 func enter(new_mode: String) -> void:
+	beaten = false
 	if mode == "entrance" and new_mode != "entrance" and new_mode != "down" and clock > entry_wait:
 		_plant()
 	if (new_mode == "guard" or new_mode == "open" and again) and mode in ["landed", "deflected", "half_blocked", "blocked"] and guarded_by:
@@ -226,8 +238,10 @@ func enter(new_mode: String) -> void:
 ## The player's move is under way and lands when `part` reaches 1. The enemy
 ## times the attack to that, so blow and block always come together.
 func meet(kind: String, part: float) -> void:
+	if mode not in ["meet_block", "meet_strike"]:      # calmer when the player's move is well under way already
+		haste = lerpf(4.0, 2.7, clampf(part, 0.0, 1.0))
 	if gave_up >= 0.0:
-		if absf(part - gave_up) < 0.08:
+		if absf(part - gave_up) < 0.08 and part < 0.97:
 			return
 		gave_up = -1.0
 	if mode in ["guard", "open", "attack", "entrance"]:
@@ -270,7 +284,9 @@ func approach(seconds: float) -> void:
 func act(delta: float, center: Vector3) -> void:
 	clock += delta
 	time += delta
-	reached = move_toward(reached, meet_part, 4.0 * delta)
+	if beaten and clock >= STAGGER_S:
+		enter("down")
+	reached = move_toward(reached, meet_part, haste * delta)
 	if mode not in ["down", "entrance"]:
 		degrees = move_toward(degrees, goal_degrees, 55.0 * delta)
 	var p := pose

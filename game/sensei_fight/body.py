@@ -50,6 +50,39 @@ class Feet:
         return self.stand
 
 
+class Legs:
+    """Seen from the side, the tracking sometimes takes one leg for the other: a moment after
+    the step the standing feet change places. Whoever was seen in the right stance during this
+    move, and then in exactly the opposite one, has not moved: the names are wrong."""
+
+    SEEN_S = 0.13              # in the right stance for this long
+    LONG = 0.35                # as a part of the stance that the move wants
+    MIXED_S = 0.3              # the names change over a few pictures; until then the last good legs stay
+    LEGS, OTHERS = [25, 26, 27, 28, 29, 30, 31, 32], [26, 25, 28, 27, 30, 29, 32, 31]
+
+    def __init__(self):
+        self.move, self.stood, self.at, self.kept = None, 0.0, 0.0, None
+
+    def update(self, image, world, move, long, now):
+        """move: which one is expected. long: the stance as tracked, below 0 with the other foot
+        in front, None if not known. Returns image and world with the legs as they are."""
+        past, self.at = min(now - self.at, 0.1), now
+        if move != self.move:
+            self.move, self.stood, self.kept = move, 0.0, None
+        if long is None:
+            return image, world
+        if long > self.LONG:
+            self.stood += past
+            self.kept = now, [None if p is None else p[self.LEGS].copy() for p in (image, world)]
+        elif self.stood >= self.SEEN_S and (long < -self.LONG or now - self.kept[0] < self.MIXED_S):
+            bodies = [None if p is None else p.copy() for p in (image, world)]
+            for body, legs in zip(bodies, self.kept[1]):
+                if body is not None:
+                    body[self.LEGS] = body[self.OTHERS] if long < -self.LONG else legs
+            return bodies
+        return image, world
+
+
 # Parts that hang from each other, from the trunk outward.
 CHAINS = [(11, 13), (13, 15), (12, 14), (14, 16), (23, 25), (25, 27), (24, 26), (26, 28)]
 HANDS_AND_FEET = {15: (17, 19, 21), 16: (18, 20, 22), 27: (29, 31), 28: (30, 32)}

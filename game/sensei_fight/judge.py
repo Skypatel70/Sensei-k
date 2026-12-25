@@ -16,7 +16,9 @@ from sensei_k.coaching import corrections, turn_cue
 
 MIN_COVERAGE = 0.45       # share of the teacher's joints that must show on you
 AWAY, SIDEWAYS = 130, 100    # degrees from the camera: past AWAY it sees your back, past SIDEWAYS perhaps one arm
-RIVAL = 0.6               # an arm this much nearer to another move of the kata does that one
+HALF_SEEN = 0.3         # an elbow seen this much counts when its fist is seen well
+STILL = 0.40              # with your back to the camera: this much unlike the last move, or you have not moved
+RIVAL = 0.5               # an arm this much nearer to another move of the kata does that one
 THERE = 0.65              # an arm whose every part is this near has arrived
 BEHIND_STANCE = 0.12      # from behind, a camera sees little of how long a stance is
 SHOULDERS, HIPS = (11, 12), (23, 24)
@@ -60,9 +62,13 @@ def whole_trunk(landmarks):
     knows where it is, because a trunk is stiff, so one of each is enough."""
     if landmarks is None or not np.isfinite(landmarks).all():
         return None
-    if min(landmarks[SHOULDERS, 3].max(), landmarks[HIPS, 3].max()) < MIN_VISIBILITY:
-        return landmarks
     fixed = landmarks.copy()
+    # In a punch to the side the chest hides the elbow a little; the fist still shows where the arm is.
+    for elbow, wrist in ((13, 15), (14, 16)):
+        if fixed[wrist, 3] >= MIN_VISIBILITY and fixed[elbow, 3] >= HALF_SEEN:
+            fixed[elbow, 3] = max(fixed[elbow, 3], MIN_VISIBILITY)
+    if min(landmarks[SHOULDERS, 3].max(), landmarks[HIPS, 3].max()) < MIN_VISIBILITY:
+        return fixed
     for pair in (SHOULDERS, HIPS):
         fixed[pair, 3] = np.maximum(fixed[pair, 3], MIN_VISIBILITY)
     return fixed
@@ -173,7 +179,9 @@ def judge(you, move, ease, view, own, ready):
     facing = v.off is not None and abs(v.off) <= ease.facing
     if behind and facing:
         v.seen, arm_seen, need = True, True, BEHIND_STANCE
-        v.arm, v.moved = max(v.arm, ease.arm), max(v.moved, ease.moved)
+        v.arm = max(v.arm, ease.arm)
+        if own is None or float(np.linalg.norm(you.bones - own.bones, axis=1).mean()) > STILL:
+            v.moved = max(v.moved, ease.moved)
     arm_done = v.arm >= ease.arm
     stance_done = v.stance is None and ease.legs > 1 or v.stance is not None and v.stance >= need
     enough = v.score >= ease.match and max(v.moved, v.arm - 0.2) >= ease.moved

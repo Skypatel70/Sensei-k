@@ -76,6 +76,16 @@ class Motion:
         self.shown = data["shown"].astype(float)      # how a camera sees the end of every step
         self.ways = directions(self.body)
 
+    def as_seen(self, at):
+        """The body in this picture as a camera would track it: off by as much as the ends of the steps are."""
+        ends = [last for _, last in self.spans.values()]
+        off = directions(self.shown) - self.ways[ends]
+        i = int(np.clip(np.searchsorted(ends, at), 1, len(ends) - 1))
+        part = np.clip((at - ends[i - 1]) / max(ends[i] - ends[i - 1], 1), 0, 1)
+        part = part * part * (3 - 2 * part)
+        ways = self.ways[round(at)] + off[i - 1] * (1 - part) + off[i] * part
+        return build(ways / np.linalg.norm(ways, axis=1, keepdims=True))
+
     def arrival(self, step, limb, early=ARRIVED_M):
         """The picture in which the fist of this move meets its target."""
         first, last = self.spans[step]

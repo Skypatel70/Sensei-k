@@ -50,7 +50,7 @@ if __name__ == "__main__":
     if name == "demo":
         for i, at in enumerate(Demo(game).places()):
             link.frame = i
-            game.on_frame(None, None, game.motion.body[round(at)].copy(), i / 60, at)
+            game.on_frame(None, None, game.motion.as_seen(at), i / 60, at)
         sys.exit()
     data = np.load(next((APP / "katas" / "heian_shodan").glob("*.npz")))
     image = data["image"]

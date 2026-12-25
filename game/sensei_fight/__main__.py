@@ -20,9 +20,9 @@ sys.path.insert(0, str(APP))
 from sensei_k import kata as kata_module  # noqa: E402
 from sensei_k.biomechanics import LIMBS, turn  # noqa: E402
 
-from .body import Feet, Refine, Smooth  # noqa: E402
+from .body import Feet, Legs, Refine, Smooth  # noqa: E402
 from .fight import DIFFICULTIES, Fight, plan_moves  # noqa: E402
-from .judge import room_to_step, view_problem  # noqa: E402
+from .judge import room_to_step, see, stance, view_problem  # noqa: E402
 from .link import Link  # noqa: E402
 from .recorder import Recorder  # noqa: E402
 from .motion import ARRIVED_M, SWEEP_M, Guide, Motion  # noqa: E402
@@ -97,8 +97,7 @@ class Demo(Recorded):
                 i += 1
                 # After a hiccup go on from here; rushing would skip the enemy's walk.
                 begin = max(begin, time.perf_counter() - i / 60 - 0.05)
-                body = self.game.motion.body[round(at)]
-                self.game.on_frame(None, None, body.copy(), time.perf_counter(), at)
+                self.game.on_frame(None, None, self.game.motion.as_seen(at), time.perf_counter(), at)
 
 
 class Game:
@@ -113,7 +112,7 @@ class Game:
         self.recorder = recorder
         self.preview_at = 0.0
         self.began = time.perf_counter()
-        self.smooth, self.feet, self.refine = Smooth(), Feet(), Refine()
+        self.smooth, self.legs, self.feet, self.refine = Smooth(), Legs(), Feet(), Refine()
         self.guide = Guide(self.motion)
 
     def hello(self):
@@ -147,6 +146,10 @@ class Game:
             view = view_problem(image)
             if not view and self.fight.phase == "ready" and not room_to_step(image, aspect):
                 view = "Step back, or to the middle. The moves need room to the sides"
+        tracked = image, world          # a recording keeps what the tracking said
+        you = see(world) if self.fight.phase == "fight" else None
+        long = None if you is None else stance(you, self.fight.move.step.target, self.fight.front or 0.0)
+        image, world = self.legs.update(image, world, self.fight.index, long, now)
         # The rules judge a steadied body; the fighter follows the quick one.
         with self.lock:
             state = self.fight.update(self.smooth.update(world, now), now, view)
@@ -154,7 +157,7 @@ class Game:
             front = self.fight.front
             why = dict(self.fight.why, front=front)
             wrong = self.fight.wrong
-        if self.recorder and not self.recorder.frame(now, rgb, image, world, state, why):
+        if self.recorder and not self.recorder.frame(now, rgb, *tracked, state, why):
             self.recorder = None
             self.link.send({"t": "recording", "on": False})
             print("The recording is full and has stopped. The game goes on.", flush=True)

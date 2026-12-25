@@ -34,7 +34,7 @@ HOLD_S = 0.25          # the teacher's shortest stop at full speed is 0.47 s
 WEAK_HOLD_S = 0.8
 SETTLED_S = 0.25
 WEAK_AGAIN_S = 3.0     # time to fix your posture before it counts again
-WRONG_WAY_S = 0.6
+WRONG_WAY_S = 0.5
 TURN_TIME_S = 2.5      # extra time to turn, at most twice per attack
 TURN_AGAIN_S = 4.0     # between two spoken turn hints
 RECOVER_S = 1.8        # after a hit lands, the enemy steps back this long
@@ -290,7 +290,11 @@ class Fight:
         elif held == 0:
             self.recent.clear()
 
-        if self.wrong_way.update(verdict.near and here and off is not None and not faces, now) >= WRONG_WAY_S:
+        # Whoever is still turning has not turned wrong, nor whoever still stands in the last move:
+        # two moves can look the same but for the way they face.
+        waits = self.own is not None and float(np.linalg.norm(you.bones - self.own.bones, axis=1).mean()) < 0.15
+        turned_wrong = verdict.near and here and off is not None and not faces and settled and not waits
+        if self.wrong_way.update(turned_wrong, now) >= WRONG_WAY_S:
             self.wrong_way = Held()
             if self.turns_given < 2:
                 self.turns_given += 1

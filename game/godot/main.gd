@@ -337,11 +337,11 @@ func _land(e: Dictionary) -> void:
 	enemy.power = e.power
 	if e.ko:
 		enemy.fall_kind = _draw("fall low", ["fall", "slip", "flip"]) if not move.high else _draw("fall high", ["kneel", "spin"])
-	enemy.landed = met == int(e.move) and enemy.mode not in ["meet_block", "meet_strike"]      # the blow itself was already seen
+	enemy.landed = met == int(e.move) and enemy.mode not in ["meet_block", "meet_strike", "guard" if e.ko else ""]      # the blow itself was already seen
 	if e.ko:
 		linger_until = time + 1.7
 		linger_degrees = move.degrees
-		enemy.enter("down")
+		enemy.go_down()
 		if enemy.landed:
 			_finisher(enemy)
 		enemy = null

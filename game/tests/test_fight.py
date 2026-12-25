@@ -366,3 +366,18 @@ def test_a_recording_stops_by_itself(poses, tmp_path, monkeypatch):
     monkeypatch.setattr(recorder, "MOST_BYTES", 10)
     with pytest.raises(OSError):
         recorder.Recorder(tmp_path / "recordings")
+
+
+def test_legs_that_change_names_are_changed_back(motion_file=GAME / "motions" / "heian_shodan_moves.npz"):
+    """Seen from the side, the tracking may call the left leg right a moment after the step."""
+    from sensei_fight.body import Legs
+    body = np.load(motion_file)["body"].astype(float)[118]
+    wrong = body.copy()
+    wrong[Legs.LEGS] = body[Legs.OTHERS]
+    legs = Legs()
+    for i in range(6):
+        assert legs.update(None, body, 1, 1.0, i / 30)[1] is body
+    assert np.allclose(legs.update(None, body, 1, 0.0, 0.21)[1], body)          # halfway from one name to the other
+    assert np.allclose(legs.update(None, wrong, 1, -1.0, 0.3)[1], body)
+    # Who never stood in the right stance has the wrong foot in front.
+    assert legs.update(None, wrong, 2, -1.0, 0.4)[1] is wrong
