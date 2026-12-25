@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.bat text eol=crlf
+*.glb binary
+*.npz binary
+*.wav binary

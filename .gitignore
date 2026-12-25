@@ -1,0 +1,31 @@
+# From the teacher's copyrighted video: the videos, the poses tracked from them, and pictures.
+*.mp4
+*.mov
+*.webm
+*.mkv
+*.npz
+*.blueprint.json
+app/katas/
+game/motions/heian_shodan*
+tracking-test/heian_shodan/
+*.jpg
+
+# Webcam recordings and test results. Never commit these.
+game/recordings/
+recordings/
+webcam_results.json
+speed_results.json
+
+# Downloaded or made on the first run
+app/models/
+*.task
+game/engine/
+game/check/
+out/
+.venv/
+venv/
+.godot/
+*.import
+*.uid
+__pycache__/
+.pytest_cache/
